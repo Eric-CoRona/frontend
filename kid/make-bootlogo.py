@@ -11,6 +11,8 @@ F = {
 'B':["11110","10001","10001","11110","10001","10001","11110"],
 'Y':["10001","10001","01010","00100","00100","00100","00100"],
 "'":["1","1","0","0","0","0","0"],
+'C':["01110","10001","10000","10000","10000","10001","01110"],
+'D':["11110","10001","10001","10001","10001","10001","11110"],
 'K':["10001","10010","10100","11000","10100","10010","10001"],
 'F':["11111","10000","10000","11110","10000","10000","10000"],
 'R':["11110","10001","10001","11110","10100","10010","10001"],
@@ -37,10 +39,16 @@ def draw_text(d,t,x,y,px,fill,shadow,off):
                         else: d.rectangle([X,Y,X+px-1,Y+px-1],fill=fill)
             cx+=(glyph_w(ch)+1)*px
 im=Image.new('RGB',(W,H)); d=ImageDraw.Draw(im)
-top,bot=(10,40,90),(8,90,120)
+import os
+# Palettes: KID_PALETTE=theo (default, navy/green/blue) or lucy (violet/pink/lavender).
+PAL={
+ 'theo':dict(top=(10,40,90),bot=(8,90,120),a=(120,230,80),b=(140,210,255),sh=(10,30,40),out=(70,150,125)),
+ 'lucy':dict(top=(43,21,79),bot=(107,44,110),a=(255,143,203),b=(205,184,255),sh=(28,10,42),out=(160,107,168)),
+}[os.environ.get('KID_PALETTE','theo')]
+top,bot=PAL['top'],PAL['bot']
 for y in range(H):
     t=y/(H-1); d.line([(0,y),(W,y)],fill=tuple(int(top[k]+(bot[k]-top[k])*t) for k in range(3)))
-GREEN,BLUE,SH=(120,230,80),(140,210,255),(10,30,40)
+GREEN,BLUE,SH=PAL['a'],PAL['b'],PAL['sh']
 # soft radial vignette toward the centre
 import math
 px_=im.load()
@@ -88,7 +96,7 @@ def border(cx,cy):
         nx,ny=cx+dx,cy+dy
         if not(0<=nx<cols and 0<=ny<rows) or not cells[ny][nx]: return True
     return False
-OUT=(70,150,125)
+OUT=PAL['out']
 for cy in range(rows):
     for cx in range(cols):
         if cells[cy][cx]:

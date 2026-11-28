@@ -2,17 +2,38 @@
 
 #include <lvgl/lvgl.h>
 
-// Kid mode theme: the blocky pixel lettering and colours of the THEO'S GAMEBOY boot logo.
+// Kid mode theme: the blocky pixel lettering and colours of the kid boot logo.
+//
+// Colours come from a palette picked per device: the file KID_PALETTE_FILE holds a palette
+// name ("theo" navy/green/blue, the default; "lucy" violet/pink/lavender). The names below
+// are roles: GREEN = accent (selected things), BLUE = secondary text, SEA = unselected
+// outlines, LOW = battery warnings.
+#define KID_PALETTE_FILE "/opt/muos/config/kid_palette"
 
-#define KID_COL_BG       0x0A285A
-#define KID_COL_BG_LOW   0x085A78
-#define KID_COL_PANEL    0x081F45
-#define KID_COL_GREEN    0x78E650
-#define KID_COL_BLUE     0x8CD2FF
-#define KID_COL_SEA      0x46967D
-#define KID_COL_SHADOW   0x0A1E28
-#define KID_COL_WHITE    0xF2F7FF
-#define KID_COL_LOW      0xFF9A3C // low battery only
+typedef enum {
+    KID_C_BG,
+    KID_C_BG_LOW,
+    KID_C_PANEL,
+    KID_C_GREEN,
+    KID_C_BLUE,
+    KID_C_SEA,
+    KID_C_SHADOW,
+    KID_C_WHITE,
+    KID_C_LOW,
+    KID_C_COUNT
+} kid_colour;
+
+uint32_t kid_col(kid_colour c);
+
+#define KID_COL_BG     kid_col(KID_C_BG)
+#define KID_COL_BG_LOW kid_col(KID_C_BG_LOW)
+#define KID_COL_PANEL  kid_col(KID_C_PANEL)
+#define KID_COL_GREEN  kid_col(KID_C_GREEN)
+#define KID_COL_BLUE   kid_col(KID_C_BLUE)
+#define KID_COL_SEA    kid_col(KID_C_SEA)
+#define KID_COL_SHADOW kid_col(KID_C_SHADOW)
+#define KID_COL_WHITE  kid_col(KID_C_WHITE)
+#define KID_COL_LOW    kid_col(KID_C_LOW)
 
 #define KID_LOW_BATTERY_PCT 10
 
@@ -20,10 +41,10 @@
 // Lowercase letters have their own shapes (with descenders), so game names read easily.
 const lv_font_t *kid_font(int scale);
 
-// Paints the boot-screen background (navy to teal gradient with a faint pixel dot grid) on obj.
+// Paints the boot-screen background (palette gradient with a faint pixel dot grid) on obj.
 void kid_style_background(lv_obj_t *obj);
 
-// Restyles the brightness and volume pop-up bars (square, navy panel, green fill).
+// Restyles the brightness and volume pop-up bars (square panel, palette colours).
 void kid_style_progress_bars(void);
 
 // Pixel battery: a panel with four bars and a nub, plus a lightning bolt while charging.

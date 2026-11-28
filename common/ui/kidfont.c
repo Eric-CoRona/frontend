@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <common/ui/kidfont.h>
@@ -5,6 +6,32 @@
 #include <common/platform/device.h>
 #include <common/platform/battery.h>
 #include <common/storage/fileio.h>
+
+// ---- Palettes (see kidfont.h) ----------------------------------------------------------
+
+static const uint32_t kid_palettes[][KID_C_COUNT] = {
+    // theo: navy to teal, green accent, sky-blue text
+    {0x0A285A, 0x085A78, 0x081F45, 0x78E650, 0x8CD2FF, 0x46967D, 0x0A1E28, 0xF2F7FF, 0xFF9A3C},
+    // lucy: deep violet to plum, bubblegum-pink accent, lavender text, amber warnings
+    {0x2B154F, 0x6B2C6E, 0x22103F, 0xFF8FCB, 0xCDB8FF, 0xA06BA8, 0x1C0A2A, 0xFFF3FA, 0xFFB347},
+};
+static const char *kid_palette_names[] = {"theo", "lucy"};
+
+uint32_t kid_col(const kid_colour c) {
+    static int pal = -1;
+    if (pal < 0) {
+        pal = 0;
+        char name[16] = {0};
+        FILE *f = fopen(KID_PALETTE_FILE, "r");
+        if (f) {
+            if (fgets(name, sizeof(name), f)) name[strcspn(name, " \t\r\n")] = '\0';
+            fclose(f);
+        }
+        for (size_t i = 0; i < sizeof(kid_palette_names) / sizeof(kid_palette_names[0]); i++)
+            if (strcmp(name, kid_palette_names[i]) == 0) pal = (int) i;
+    }
+    return (c >= 0 && c < KID_C_COUNT) ? kid_palettes[pal][c] : 0xFFFFFF;
+}
 
 #define KID_GLYPH_W 5
 #define KID_GLYPH_H 7

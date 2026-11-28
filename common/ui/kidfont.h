@@ -41,6 +41,10 @@ uint32_t kid_col(kid_colour c);
 // Lowercase letters have their own shapes (with descenders), so game names read easily.
 const lv_font_t *kid_font(int scale);
 
+// Sets a recolor label's text. Write the accent colour in the text as #78E650 (Theo's green);
+// it is swapped for this device's accent, so one hint string serves every palette.
+void kid_label_set_hint(lv_obj_t *label, const char *text);
+
 // Paints the boot-screen background (palette gradient with a faint pixel dot grid) on obj.
 void kid_style_background(lv_obj_t *obj);
 

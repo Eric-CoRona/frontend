@@ -64,7 +64,7 @@ static void kid_charge_build(void) {
     lv_obj_set_style_text_font(kid_hint, kid_font(2), MU_OBJ_MAIN_DEFAULT);
     lv_obj_set_style_text_color(kid_hint, lv_color_hex(KID_COL_BLUE), MU_OBJ_MAIN_DEFAULT);
     lv_label_set_recolor(kid_hint, true);
-    lv_label_set_text(kid_hint, "#78E650 START#  TO PLAY");
+    kid_label_set_hint(kid_hint, "#78E650 START#  TO PLAY");
     lv_obj_align(kid_hint, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
 }
 

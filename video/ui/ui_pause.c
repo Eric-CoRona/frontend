@@ -27,6 +27,8 @@
 #include <common/ui/dialogue.h>
 #include <common/ui/list_frame.h>
 #include <common/ui/osk.h>
+#include <common/config/kidmode.h>
+#include <common/ui/kidfont.h>
 
 enum { bookmark_view_limit = 256 };
 
@@ -531,13 +533,112 @@ static void apply_visibility(void) {
     );
 }
 
+// ---- Kid mode: a simple pause box (Keep watching / Go back) with a progress bar -------------
+
+static lv_obj_t *kid_panel;
+static lv_obj_t *kid_rows[2];
+static lv_obj_t *kid_bar_fill;
+static int kid_bar_w;
+
+static lv_obj_t *kid_label(lv_obj_t *parent, const int scale, const uint32_t colour) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, kid_font(scale), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_text_color(l, lv_color_hex(colour), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, MU_OBJ_MAIN_DEFAULT);
+    return l;
+}
+
+static void kid_build(void) {
+    const int sw = device.mux.width, sh = device.mux.height;
+    const int w = sw * 62 / 100, h = sh * 60 / 100;
+
+    kid_panel = lv_obj_create(ui_screen);
+    lv_obj_remove_style_all(kid_panel);
+    lv_obj_clear_flag(kid_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(kid_panel, w, h);
+    lv_obj_center(kid_panel);
+    lv_obj_set_style_bg_color(kid_panel, lv_color_hex(KID_COL_PANEL), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(kid_panel, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_border_color(kid_panel, lv_color_hex(KID_COL_GREEN), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_border_width(kid_panel, 5, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_color(kid_panel, lv_color_hex(KID_COL_SHADOW), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_ofs_x(kid_panel, 4, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_ofs_y(kid_panel, 4, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_opa(kid_panel, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+
+    lv_obj_t *title = kid_label(kid_panel, 4, KID_COL_GREEN);
+    lv_label_set_text(title, "PAUSED");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, h * 12 / 100);
+
+    static const char *names[2] = {"KEEP WATCHING", "GO BACK"};
+    for (int i = 0; i < 2; i++) {
+        kid_rows[i] = kid_label(kid_panel, 3, KID_COL_BLUE);
+        lv_label_set_text(kid_rows[i], names[i]);
+        lv_obj_align(kid_rows[i], LV_ALIGN_TOP_MID, 0, h * 36 / 100 + i * 50);
+    }
+
+    kid_bar_w = w - 80;
+    lv_obj_t *bar = lv_obj_create(kid_panel);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, kid_bar_w, 10);
+    lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -h * 12 / 100);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(KID_COL_SHADOW), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+
+    kid_bar_fill = lv_obj_create(bar);
+    lv_obj_remove_style_all(kid_bar_fill);
+    lv_obj_set_pos(kid_bar_fill, 0, 0);
+    lv_obj_set_size(kid_bar_fill, 0, 10);
+    lv_obj_set_style_bg_color(kid_bar_fill, lv_color_hex(KID_COL_GREEN), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(kid_bar_fill, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+
+    lv_obj_add_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void video_playback_ui_kid_show(const int selected, const double position, const double duration) {
+    if (!kid_panel) kid_build();
+
+    for (int i = 0; i < 2; i++) {
+        const int on = i == selected;
+        static const char *names[2] = {"KEEP WATCHING", "GO BACK"};
+        char text[32];
+        snprintf(text, sizeof(text), "%s%s", on ? "> " : "  ", names[i]);
+        lv_label_set_text(kid_rows[i], text);
+        lv_obj_set_style_text_color(kid_rows[i], lv_color_hex(on ? KID_COL_GREEN : KID_COL_BLUE), MU_OBJ_MAIN_DEFAULT);
+    }
+
+    double part = duration > 0.0 ? position / duration : 0.0;
+    if (part < 0.0) part = 0.0;
+    if (part > 1.0) part = 1.0;
+    lv_obj_set_width(kid_bar_fill, (lv_coord_t) (kid_bar_w * part));
+
+    lv_obj_add_flag(status_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(timeline_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mode_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(dim_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(kid_panel);
+    display_set_ui_hidden(0);
+    lv_obj_invalidate(ui_screen);
+    lv_refr_now(NULL);
+    display_composite_frame();
+}
+
+void video_playback_ui_kid_hide(void) {
+    if (kid_panel) lv_obj_add_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(dim_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(ui_screen);
+    lv_refr_now(NULL);
+    display_composite_frame();
+}
+
 static void apply_playback_chrome(void) {
     hide_bookmark_preview();
     lv_obj_add_flag(ui_lbl_counter_explore, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui_pnl_content, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui_pnl_footer, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(dim_overlay, LV_OBJ_FLAG_HIDDEN);
-    if (config.video.show_playtime)
+    if (config.video.show_playtime && !kid_child_active())
         lv_obj_clear_flag(playtime_panel, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(playtime_panel, LV_OBJ_FLAG_HIDDEN);
@@ -1789,6 +1890,7 @@ int video_playback_ui_init(
     playback_duration = 0.0;
     playback_paused = 0;
     settings_parent_row = -1;
+    kid_panel = NULL; // the screen is rebuilt: its objects are gone
     menu_peeking = 0;
     menu_combo_consumed = 0;
     menu_pressed_at = 0;
@@ -2781,7 +2883,7 @@ void video_playback_ui_tick(void) {
 
 void video_playback_ui_set_paused(const int paused) {
     playback_paused = paused;
-    if (menu_active) return;
+    if (menu_active || kid_child_active()) return;
     if (paused) {
         show_paused_status();
         show_timeline();

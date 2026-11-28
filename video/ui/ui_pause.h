@@ -19,6 +19,9 @@ int video_playback_ui_init(
     size_t playlist_count, size_t playlist_index, int playlist_channels
 );
 void video_playback_ui_shutdown(void);
+// Kid mode pause box: selected row (0 Keep watching, 1 Go back) and how far in the video is.
+void video_playback_ui_kid_show(int selected, double position, double duration);
+void video_playback_ui_kid_hide(void);
 int video_playback_ui_menu_active(void);
 int video_playback_ui_confirmable(void);
 int video_playback_ui_y_actionable(void);

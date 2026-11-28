@@ -33,6 +33,26 @@ uint32_t kid_col(const kid_colour c) {
     return (c >= 0 && c < KID_C_COUNT) ? kid_palettes[pal][c] : 0xFFFFFF;
 }
 
+void kid_label_set_hint(lv_obj_t *label, const char *text) {
+    char accent[8];
+    snprintf(accent, sizeof(accent), "%06X", (unsigned) (KID_COL_GREEN & 0xFFFFFF));
+
+    char out[256];
+    size_t o = 0;
+    for (const char *p = text; *p && o + 1 < sizeof(out);) {
+        if (p[0] == '#' && strncmp(p + 1, "78E650", 6) == 0 && o + 8 < sizeof(out)) {
+            out[o++] = '#';
+            memcpy(out + o, accent, 6);
+            o += 6;
+            p += 7;
+        } else {
+            out[o++] = *p++;
+        }
+    }
+    out[o] = '\0';
+    lv_label_set_text(label, out);
+}
+
 #define KID_GLYPH_W 5
 #define KID_GLYPH_H 7
 #define KID_MAX_SCALE 8

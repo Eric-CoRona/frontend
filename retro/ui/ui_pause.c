@@ -1080,7 +1080,7 @@ static void kid_pause_build(void) {
     lv_obj_set_style_text_font(hint, kid_font(2), MU_OBJ_MAIN_DEFAULT);
     lv_obj_set_style_text_color(hint, lv_color_hex(KID_COL_BLUE), MU_OBJ_MAIN_DEFAULT);
     lv_label_set_recolor(hint, true);
-    lv_label_set_text(hint, "#78E650 A#  OK");
+    kid_label_set_hint(hint, "#78E650 A#  OK");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
 
     lv_obj_add_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);

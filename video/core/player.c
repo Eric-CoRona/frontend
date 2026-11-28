@@ -38,6 +38,8 @@
 
 #include <module/muxshare.h>
 #include <common/display/screenshot.h>
+#include <common/config/kidmode.h>
+#include <common/runtime/init.h>
 #include <common/platform/audio.h>
 #include <common/platform/soundfont.h>
 #include <common/runtime/exec.h>
@@ -3183,6 +3185,96 @@ static void handle_configured_hotkey(const mux_input_type input, const mux_input
         step_track(1);
 }
 
+// ---- Kid mode: few buttons, one simple pause box ------------------------------------------
+//
+// A, B or Menu pause and open the box (Keep watching / Go back). Left/Right skip 10 seconds.
+// L2/R2 change brightness like everywhere else in kid mode. Every other button does nothing.
+// While a show plays the device never sleeps; once paused, the usual idle sleep applies again.
+
+static int kid_box_open;
+static int kid_box_row;
+
+static void kid_idle_inhibit(const int on) {
+    if (on) {
+        write_text_to_file(IDLE_SLEEP_INHIBIT, "w", INT, (int) getpid());
+        write_text_to_file(IDLE_GAME_INHIBIT, "w", INT, (int) getpid());
+    } else {
+        if (read_line_int_from(IDLE_SLEEP_INHIBIT, 1) == (int) getpid()) remove(IDLE_SLEEP_INHIBIT);
+        if (read_line_int_from(IDLE_GAME_INHIBIT, 1) == (int) getpid()) remove(IDLE_GAME_INHIBIT);
+    }
+}
+
+static void kid_box_draw(void) {
+    video_playback_ui_kid_show(kid_box_row, player.position, player.duration);
+}
+
+static void kid_box_show(void) {
+    if (kid_box_open || player.quit_deadline) return;
+    if (!SDL_AtomicGet(&player.paused)) {
+        player.clock_origin = playback_clock();
+        SDL_AtomicSet(&player.paused, 1);
+        set_present_timer_idle(1);
+    }
+    kid_box_open = 1;
+    kid_box_row = 0;
+    kid_idle_inhibit(0);
+    play_sound(snd_info_open);
+    kid_box_draw();
+}
+
+static void kid_box_close(void) {
+    kid_box_open = 0;
+    video_playback_ui_kid_hide();
+    kid_idle_inhibit(1);
+    resume_playback();
+}
+
+static void kid_handle_a(void) {
+    if (!kid_box_open) {
+        kid_box_show();
+        return;
+    }
+    play_sound(snd_confirm);
+    if (kid_box_row == 0) {
+        kid_box_close();
+    } else {
+        kid_box_open = 0;
+        quit_playback();
+    }
+}
+
+static void kid_handle_back(void) {
+    if (!kid_box_open) {
+        kid_box_show();
+        return;
+    }
+    play_sound(snd_back);
+    kid_box_close();
+}
+
+static void kid_handle_row(void) {
+    if (!kid_box_open) return;
+    play_sound(snd_navigate);
+    kid_box_row = !kid_box_row;
+    kid_box_draw();
+}
+
+static void kid_handle_left(void) {
+    if (!kid_box_open) request_seek(-10.0);
+}
+
+static void kid_handle_right(void) {
+    if (!kid_box_open) request_seek(10.0);
+}
+
+static void kid_handle_l2(void) {
+    kid_bright_press(-1, current_brightness, SDL_GetTicks());
+}
+
+static void kid_handle_r2(void) {
+    kid_bright_press(+1, current_brightness, SDL_GetTicks());
+}
+
 static void player_cleanup(void) {
     const int preserve_transition = player.playlist_switch_requested && audio_transition_handoff();
     video_loading_hide();
@@ -3780,8 +3872,29 @@ int video_player_run(const char *uri, const char *title, const video_player_opti
                 },
             .input_handler = handle_configured_hotkey,
         };
-        init_input(&input_options, 1);
-        mux_input_task(&input_options);
+        mux_input_options kid_options = {
+            .swap_axis = theme.misc.navigation_type == 1,
+            .hold_disabled = 1,
+            .press_handler =
+                {
+                    [mux_input_a] = kid_handle_a,
+                    [mux_input_b] = kid_handle_back,
+                    [mux_input_menu] = kid_handle_back,
+                    [mux_input_dpad_up] = kid_handle_row,
+                    [mux_input_dpad_down] = kid_handle_row,
+                    [mux_input_dpad_left] = kid_handle_left,
+                    [mux_input_dpad_right] = kid_handle_right,
+                    [mux_input_l2] = kid_handle_l2,
+                    [mux_input_r2] = kid_handle_r2,
+                },
+        };
+        const int kid = kid_child_active() && !options->live;
+        kid_box_open = 0;
+        if (kid) kid_idle_inhibit(1);
+        mux_input_options *active_input = kid ? &kid_options : &input_options;
+        init_input(active_input, 1);
+        mux_input_task(active_input);
+        if (kid) kid_idle_inhibit(0);
 
         const int complete = player.duration > 0.0 && player.position >= player.duration * 0.95;
         save_history(complete, 1);

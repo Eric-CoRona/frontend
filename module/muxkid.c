@@ -2,6 +2,10 @@
 //
 // Left/Right picks a game, A plays it, L2/R2 change brightness. Holding
 // Select+Start+L1+R1 for 3 seconds leaves kid mode until the next reboot.
+//
+// When ROMS/Shows holds videos, a Shows tile ends the game list. It opens a second
+// carousel of shows (folders of episodes) and movies (videos straight in Shows), and a
+// show opens a third carousel of its episodes. B goes back one level.
 
 #include "muxshare.h"
 #include <common/config/kidmode.h>
@@ -13,11 +17,19 @@
 #define KID_PARENT_MS  3000
 #define KID_GBA_CAT    "Nintendo Game Boy Advance"
 #define KID_BAT_POLL_MS   5000
+#define KID_VIEW_FILE     "/tmp/kid_view" // level, shows index, episode index, open show folder
+#define KID_SHOWS_DIR     "Shows"
+#define KID_SHOWS_CAT     "Shows"
+#define KID_SHOWS_TILE    "/opt/muos/share/kid/shows.png"
+
+enum kid_kind { KID_ITEM_GAME, KID_ITEM_SHOWS, KID_ITEM_SHOW, KID_ITEM_VIDEO };
+enum kid_level { KID_LEVEL_HOME, KID_LEVEL_SHOWS, KID_LEVEL_EPISODES };
 
 
 typedef struct {
     char path[PATH_MAX];
     char name[256];
+    int kind;      // kid_kind
     int art_known; // cover size looked up yet?
     int art_w;     // cover size at the middle tile's scale (0 = no cover)
     int art_h;
@@ -27,6 +39,12 @@ static kid_game *games;
 static int game_count;
 static int current_game;
 static int exit_status;
+
+static int level;                  // kid_level on screen
+static int shows_idx;              // where the Shows carousel was left
+static int episode_idx;            // where the episode carousel was left
+static char shows_dir[PATH_MAX];   // ROMS/Shows, if it holds any videos
+static char show_open[PATH_MAX];   // show folder whose episodes are on screen
 
 static uint32_t parent_hold_start;
 static int parent_fired;
@@ -52,6 +70,29 @@ static int slide_from_opa[slot_count];
 static int slide_running;
 static int slide_var; // animation handle (address only)
 static lv_obj_t *lbl_hint;
+static lv_obj_t *btn_back;   // "B BACK", top right, in place of Shut Down inside Shows
+static lv_obj_t *lbl_title;  // show or "SHOWS" name, top middle, inside Shows
+static lv_obj_t *ico_title;  // little TV beside it
+
+// Episode list: a plain vertical list, small screen grab, number and name per row.
+#define EP_ROWS 5
+static lv_obj_t *pnl_eps;
+static lv_obj_t *ep_row[EP_ROWS];
+static lv_obj_t *ep_img[EP_ROWS];
+static lv_obj_t *ep_num[EP_ROWS];
+static lv_obj_t *ep_name[EP_ROWS];
+static lv_obj_t *ep_more; // down arrow under the list while more rows follow
+static char ep_img_src[EP_ROWS][PATH_MAX];
+static int ep_top;
+static uint32_t ep_move_ms;
+static int thumb_w, thumb_h;
+
+static void update_hint(void);
+static const char *hint_shown; // hint text on screen (reset when the screen is built)
+static void slide_finish(void);
+static int move_dir;      // direction of the last move
+static int pending_dir;   // tapped during a slide: run next
+static int chain_count;   // slides in a row while held
 static lv_obj_t *lbl_count;
 static lv_obj_t *lbl_empty;
 static lv_obj_t *btn_power;
@@ -123,6 +164,73 @@ static int game_known(const char *real) {
     return 0;
 }
 
+static int is_video_file(const char *name) {
+    if (name[0] == '.') return 0;
+    static const char *exts[] = {"mp4", "m4v", "mkv", "webm", "avi", "mov"};
+    for (size_t i = 0; i < A_SIZE(exts); i++)
+        if (has_ext(name, exts[i])) return 1;
+    return 0;
+}
+
+// Any video in dir, or in folders up to depth levels below it?
+static int has_videos(const char *dir, const int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+
+    int found = 0;
+    const struct dirent *ent;
+    while (!found && (ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
+        if (dir_exist(full)) {
+            if (depth > 0) found = has_videos(full, depth - 1);
+        } else {
+            found = is_video_file(ent->d_name);
+        }
+    }
+
+    closedir(d);
+    return found;
+}
+
+static kid_game *kid_add_item(const char *path, const char *name, const int kind) {
+    if (game_count >= KID_MAX_GAMES) return NULL;
+    kid_game *g = &games[game_count++];
+    snprintf(g->path, sizeof(g->path), "%s", path);
+    snprintf(g->name, sizeof(g->name), "%s", name);
+    g->kind = kind;
+    g->art_known = 0;
+    g->art_w = g->art_h = 0;
+    return g;
+}
+
+// Episodes of a show: its videos, and those in season folders one level down.
+static void add_videos_from(const char *dir, const int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+
+    const struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && game_count < KID_MAX_GAMES) {
+        if (ent->d_name[0] == '.') continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
+        remove_double_slashes(full);
+
+        if (dir_exist(full)) {
+            if (depth > 0) add_videos_from(full, depth - 1);
+            continue;
+        }
+        if (!is_video_file(ent->d_name)) continue;
+
+        char name[256];
+        make_display_name(ent->d_name, name, sizeof(name));
+        kid_add_item(full, name, KID_ITEM_VIDEO);
+    }
+
+    closedir(d);
+}
+
 // Walks a folder (and up to KID_SCAN_DEPTH levels below it) for GBA games.
 static void add_games_from(const char *dir, const int in_gba_dir, const int depth) {
     DIR *d = opendir(dir);
@@ -144,11 +252,9 @@ static void add_games_from(const char *dir, const int in_gba_dir, const int dept
         if (!is_game_file(ent->d_name, in_gba_dir)) continue;
         if (game_known(full)) continue;
 
-        kid_game *g = &games[game_count++];
-        snprintf(g->path, sizeof(g->path), "%s", full);
-        make_display_name(ent->d_name, g->name, sizeof(g->name));
-        g->art_known = 0;
-        g->art_w = g->art_h = 0;
+        char name[256];
+        make_display_name(ent->d_name, name, sizeof(name));
+        kid_add_item(full, name, KID_ITEM_GAME);
     }
 
     closedir(d);
@@ -156,6 +262,71 @@ static void add_games_from(const char *dir, const int in_gba_dir, const int dept
 
 static int game_cmp(const void *a, const void *b) {
     return strcasecmp(((const kid_game *) a)->name, ((const kid_game *) b)->name);
+}
+
+// Episodes play in file name order ("S01E02" before "S01E10" needs zero-padded numbers).
+static int path_cmp(const void *a, const void *b) {
+    return strcasecmp(((const kid_game *) a)->path, ((const kid_game *) b)->path);
+}
+
+static void roms_roots(char roots[5][PATH_MAX]) {
+    union_get_roms_root(roots[0], PATH_MAX);
+    snprintf(roots[1], PATH_MAX, "/mnt/union/" MAIN_ROM_DIR);
+    snprintf(roots[2], PATH_MAX, "/mnt/mmc/" MAIN_ROM_DIR);
+    snprintf(roots[3], PATH_MAX, "/mnt/sdcard/" MAIN_ROM_DIR);
+    snprintf(roots[4], PATH_MAX, "/mnt/usb/" MAIN_ROM_DIR);
+}
+
+// The first ROMS/Shows folder that holds a video (shows two levels deep at most).
+static void find_shows_dir(void) {
+    shows_dir[0] = '\0';
+    char roots[5][PATH_MAX];
+    roms_roots(roots);
+
+    for (size_t i = 0; i < A_SIZE(roots); i++) {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%s/%s", roots[i], KID_SHOWS_DIR);
+        remove_double_slashes(dir);
+        if (!dir_exist(dir) || !has_videos(dir, 2)) continue;
+        snprintf(shows_dir, sizeof(shows_dir), "%s", dir);
+        LOG_INFO(mux_module, "Kid picker found shows in %s", shows_dir);
+        return;
+    }
+}
+
+// Shows carousel: one tile per show folder that holds videos, one per movie.
+static void scan_shows(void) {
+    game_count = 0;
+    if (!games || !shows_dir[0]) return;
+
+    DIR *d = opendir(shows_dir);
+    if (!d) return;
+
+    const struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && game_count < KID_MAX_GAMES) {
+        if (ent->d_name[0] == '.') continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", shows_dir, ent->d_name);
+        remove_double_slashes(full);
+
+        if (dir_exist(full)) {
+            if (has_videos(full, 1)) kid_add_item(full, ent->d_name, KID_ITEM_SHOW);
+        } else if (is_video_file(ent->d_name)) {
+            char name[256];
+            make_display_name(ent->d_name, name, sizeof(name));
+            kid_add_item(full, name, KID_ITEM_VIDEO);
+        }
+    }
+
+    closedir(d);
+    qsort(games, (size_t) game_count, sizeof(kid_game), game_cmp);
+}
+
+static void scan_episodes(void) {
+    game_count = 0;
+    if (!games || !show_open[0]) return;
+    add_videos_from(show_open, 1);
+    qsort(games, (size_t) game_count, sizeof(kid_game), path_cmp);
 }
 
 // Games come from the folder named on the first line of the kid mode flag file,
@@ -171,11 +342,7 @@ static void scan_games(void) {
         add_games_from(custom, 1, 0);
     } else {
         char roots[5][PATH_MAX];
-        union_get_roms_root(roots[0], sizeof(roots[0]));
-        snprintf(roots[1], sizeof(roots[1]), "/mnt/union/" MAIN_ROM_DIR);
-        snprintf(roots[2], sizeof(roots[2]), "/mnt/mmc/" MAIN_ROM_DIR);
-        snprintf(roots[3], sizeof(roots[3]), "/mnt/sdcard/" MAIN_ROM_DIR);
-        snprintf(roots[4], sizeof(roots[4]), "/mnt/usb/" MAIN_ROM_DIR);
+        roms_roots(roots);
 
         for (size_t i = 0; i < A_SIZE(roots); i++) {
             if (!dir_exist(roots[i])) continue;
@@ -192,9 +359,25 @@ static void scan_games(void) {
     free(custom);
 
     qsort(games, (size_t) game_count, sizeof(kid_game), game_cmp);
+
+    // Shows come last, so the tile sits between the last game and the first.
+    find_shows_dir();
+    if (shows_dir[0]) kid_add_item(shows_dir, "SHOWS", KID_ITEM_SHOWS);
 }
 
 static int box_art_path(const kid_game *g, char *out, const size_t out_size) {
+    if (g->kind == KID_ITEM_SHOWS) {
+        snprintf(out, out_size, "%s", KID_SHOWS_TILE);
+        return file_exist(out);
+    }
+    if (g->kind == KID_ITEM_SHOW || g->kind == KID_ITEM_VIDEO) {
+        // Show folders and videos: catalogue/Shows/box/<folder or file name>.png
+        char *base = g->kind == KID_ITEM_SHOW ? strdup(get_file_name(g->path)) : strip_ext(get_file_name(g->path));
+        snprintf(out, out_size, "%s/%s/box/%s.png", INFO_CAT_PATH, KID_SHOWS_CAT, base ? base : "");
+        free(base);
+        return file_exist(out);
+    }
+
     char catalogue[MAX_BUFFER_SIZE] = {0};
     get_catalogue_name_for_content(g->path, catalogue, sizeof(catalogue));
 
@@ -377,7 +560,17 @@ static void fill_tile(const int slot, const int index) {
 }
 
 
+static void refresh_episodes(void);
+
 static void refresh_carousel(void) {
+    update_hint();
+    if (level == KID_LEVEL_EPISODES) {
+        for (int s = 0; s < slot_count; s++)
+            lv_obj_add_flag(tile[s], LV_OBJ_FLAG_HIDDEN);
+        refresh_episodes();
+        return;
+    }
+
     if (game_count <= 0) {
         for (int s = 0; s < slot_count; s++)
             lv_obj_add_flag(tile[s], LV_OBJ_FLAG_HIDDEN);
@@ -472,6 +665,41 @@ static void build_ui(void) {
     lv_obj_align(bat_icon, LV_ALIGN_TOP_LEFT, sw * 4 / 100, sh * 4 / 100 + 2);
     kid_battery_set(bat_icon, kid_battery_percent(), kid_battery_charging());
 
+    // Inside Shows: "B BACK" where Shut Down was, and the TV and the title top middle.
+    btn_back = make_panel(ui_screen, 4 * 6 * 2 + 46, 7 * 2 + 22);
+    lv_obj_align(btn_back, LV_ALIGN_TOP_RIGHT, -sw * 4 / 100, sh * 4 / 100);
+    lv_obj_t *lbl_back = make_label(btn_back, 2, KID_COL_BLUE);
+    lv_label_set_recolor(lbl_back, true);
+    kid_label_set_hint(lbl_back, "#78E650 B# BACK");
+    lv_obj_center(lbl_back);
+    lv_obj_add_flag(btn_back, LV_OBJ_FLAG_HIDDEN);
+
+    ico_title = lv_obj_create(ui_screen);
+    lv_obj_remove_style_all(ico_title);
+    lv_obj_clear_flag(ico_title, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ico_title, 32, 22);
+    lv_obj_set_style_bg_color(ico_title, lv_color_hex(KID_COL_WHITE), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(ico_title, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_t *tv_screen = lv_obj_create(ico_title);
+    lv_obj_remove_style_all(tv_screen);
+    lv_obj_set_pos(tv_screen, 2, 2);
+    lv_obj_set_size(tv_screen, 28, 18);
+    lv_obj_set_style_bg_color(tv_screen, lv_color_hex(KID_COL_PANEL), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(tv_screen, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    for (int r = 0; r < 5; r++) { // play triangle, pointing right
+        lv_obj_t *row = lv_obj_create(tv_screen);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_pos(row, 10, 4 + r * 2);
+        lv_obj_set_size(row, 2 + (r < 3 ? r : 4 - r) * 3, 2);
+        lv_obj_set_style_bg_color(row, lv_color_hex(KID_COL_GREEN), MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    }
+    lbl_title = make_label(ui_screen, 2, KID_COL_WHITE);
+    lv_label_set_long_mode(lbl_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_max_width(lbl_title, sw * 50 / 100, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_add_flag(ico_title, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+
     // No game name under the covers (the box art says it), so the middle cover fills the
     // space between the top buttons and the button hint. Games without a cover still show
     // their name inside the tile.
@@ -507,6 +735,7 @@ static void build_ui(void) {
         lv_obj_set_width(tile_lbl[s], tile_w[s] - 24);
         lv_label_set_long_mode(tile_lbl[s], LV_LABEL_LONG_WRAP);
         lv_obj_center(tile_lbl[s]);
+
         tgt_w[s] = tile_w[s];
         tgt_h[s] = tile_h[s];
         place_tile(s, tile_x[s], tile_w[s], tile_h[s]);
@@ -520,7 +749,8 @@ static void build_ui(void) {
     // Button hint along the bottom.
     lbl_hint = make_label(ui_screen, 2, KID_COL_BLUE);
     lv_label_set_recolor(lbl_hint, true);
-    lv_label_set_text(lbl_hint, "#78E650 < >#  PICK      #78E650 A#  PLAY");
+    kid_label_set_hint(lbl_hint, "#78E650 < >#  PICK      #78E650 A#  PLAY");
+    hint_shown = NULL;
     lv_obj_align(lbl_hint, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
 
     lbl_empty = make_label(ui_screen, 4, KID_COL_GREEN);
@@ -557,7 +787,7 @@ static void build_ui(void) {
 
     lv_obj_t *lbl_choice = make_label(pnl_confirm, 2, KID_COL_BLUE);
     lv_label_set_recolor(lbl_choice, true);
-    lv_label_set_text(lbl_choice, "#78E650 < ># PICK    #78E650 A# OK");
+    kid_label_set_hint(lbl_choice, "#78E650 < ># PICK    #78E650 A# OK");
     lv_obj_align(lbl_choice, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
     lv_obj_add_flag(pnl_confirm, LV_OBJ_FLAG_HIDDEN);
 
@@ -575,7 +805,7 @@ static void build_ui(void) {
 
     lv_obj_t *lbl_ok = make_label(pnl_msg, 3, KID_COL_BLUE);
     lv_label_set_recolor(lbl_ok, true);
-    lv_label_set_text(lbl_ok, "#78E650 A#  OK");
+    kid_label_set_hint(lbl_ok, "#78E650 A#  OK");
     lv_obj_align(lbl_ok, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
     lv_obj_add_flag(pnl_msg, LV_OBJ_FLAG_HIDDEN);
 
@@ -600,9 +830,58 @@ static void build_ui(void) {
 
     lv_obj_t *lbl_low_ok = make_label(pnl_low, 2, KID_COL_BLUE);
     lv_label_set_recolor(lbl_low_ok, true);
-    lv_label_set_text(lbl_low_ok, "#78E650 A# OK");
+    kid_label_set_hint(lbl_low_ok, "#78E650 A# OK");
     lv_obj_align(lbl_low_ok, LV_ALIGN_BOTTOM_MID, 0, -sh * 4 / 100);
     lv_obj_add_flag(pnl_low, LV_OBJ_FLAG_HIDDEN);
+
+    // Episode list, between the top buttons and the button hint.
+    const int ex = sw * 8 / 100, ew = sw - 2 * ex, rh = sh * 125 / 1000, gap = sh * 12 / 1000;
+    thumb_h = rh - 12;
+    thumb_w = thumb_h * 16 / 9;
+    pnl_eps = lv_obj_create(ui_screen);
+    lv_obj_remove_style_all(pnl_eps);
+    lv_obj_clear_flag(pnl_eps, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(pnl_eps, sw, sh);
+    lv_obj_center(pnl_eps);
+    for (int r = 0; r < EP_ROWS; r++) {
+        ep_row[r] = make_panel(pnl_eps, ew, rh);
+        lv_obj_set_style_bg_opa(ep_row[r], LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_border_width(ep_row[r], 2, MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_clip_corner(ep_row[r], true, MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_pos(ep_row[r], ex, sh * 167 / 1000 + r * (rh + gap));
+
+        ep_img[r] = lv_img_create(ep_row[r]);
+        lv_img_set_src(ep_img[r], &ui_img_blank);
+        lv_obj_set_size(ep_img[r], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_align(ep_img[r], LV_ALIGN_LEFT_MID, 8 + thumb_w / 2, 0);
+        lv_obj_set_style_translate_x(ep_img[r], 0, MU_OBJ_MAIN_DEFAULT);
+
+        ep_num[r] = make_label(ep_row[r], 3, KID_COL_BLUE);
+        lv_obj_set_width(ep_num[r], 3 * 6 * 3);
+        lv_obj_align(ep_num[r], LV_ALIGN_LEFT_MID, 8 + thumb_w + 12, 0);
+
+        ep_name[r] = make_label(ep_row[r], 2, KID_COL_BLUE);
+        lv_obj_set_style_text_align(ep_name[r], LV_TEXT_ALIGN_LEFT, MU_OBJ_MAIN_DEFAULT);
+        lv_label_set_long_mode(ep_name[r], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(ep_name[r], ew - (8 + thumb_w + 12 + 3 * 6 * 3 + 16) - 12);
+        lv_obj_align(ep_name[r], LV_ALIGN_LEFT_MID, 8 + thumb_w + 12 + 3 * 6 * 3 + 16, 0);
+    }
+    ep_more = lv_obj_create(pnl_eps);
+    lv_obj_remove_style_all(ep_more);
+    lv_obj_clear_flag(ep_more, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ep_more, 16, 8);
+    lv_obj_set_pos(ep_more, sw / 2 - 8, sh * 167 / 1000 + EP_ROWS * (rh + gap) + 2);
+    for (int r = 0; r < 4; r++) { // pointing down
+        lv_obj_t *row = lv_obj_create(ep_more);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_pos(row, 2 * r, 2 * r);
+        lv_obj_set_size(row, 16 - 4 * r, 2);
+        lv_obj_set_style_bg_color(row, lv_color_hex(KID_COL_SEA), MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    }
+    lv_obj_add_flag(pnl_eps, LV_OBJ_FLAG_HIDDEN);
+    ep_top = 0;
+    for (int r = 0; r < EP_ROWS; r++) ep_img_src[r][0] = '\0';
 
     kid_style_progress_bars();
 }
@@ -665,7 +944,222 @@ static void show_confirm(const int show) {
     }
 }
 
+// ---- Shows: levels, episode list --------------------------------------------------------
+
+// "Bluey - S01E03 - Hotel" in the Bluey folder reads "S01E03 - Hotel".
+static const char *episode_label(const kid_game *g) {
+    const char *show = get_file_name(show_open);
+    const size_t n = strlen(show);
+    const char *name = g->name;
+    if (n && strncasecmp(name, show, n) == 0 && name[n]) {
+        const char *p = name + n;
+        while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
+            p++;
+        if (*p) return p;
+    }
+    return name;
+}
+
+static void refresh_episodes(void) {
+    if (current_game < ep_top) ep_top = current_game;
+    if (current_game >= ep_top + EP_ROWS) ep_top = current_game - EP_ROWS + 1;
+    if (ep_top < 0) ep_top = 0;
+
+    for (int r = 0; r < EP_ROWS; r++) {
+        const int i = ep_top + r;
+        if (i >= game_count) {
+            lv_obj_add_flag(ep_row[r], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_clear_flag(ep_row[r], LV_OBJ_FLAG_HIDDEN);
+
+        const int on = i == current_game;
+        set_panel_focus(ep_row[r], on);
+        lv_obj_set_style_border_width(ep_row[r], on ? 4 : 2, MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_shadow_opa(ep_row[r], on ? LV_OPA_COVER : LV_OPA_TRANSP, MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_text_color(ep_num[r], lv_color_hex(on ? KID_COL_GREEN : KID_COL_BLUE), MU_OBJ_MAIN_DEFAULT);
+        lv_obj_set_style_text_color(ep_name[r], lv_color_hex(on ? KID_COL_WHITE : KID_COL_BLUE), MU_OBJ_MAIN_DEFAULT);
+
+        char num[8];
+        snprintf(num, sizeof(num), "%d", i + 1);
+        lv_label_set_text(ep_num[r], num);
+        lv_label_set_text(ep_name[r], episode_label(&games[i]));
+
+        // Small ready-made thumbnail (catalogue/Shows/preview), else the full-size cover.
+        char art[PATH_MAX];
+        char *base = strip_ext(get_file_name(games[i].path));
+        snprintf(art, sizeof(art), "%s/%s/preview/%s.png", INFO_CAT_PATH, KID_SHOWS_CAT, base ? base : "");
+        free(base);
+        if (!file_exist(art) && !box_art_path(&games[i], art, sizeof(art))) art[0] = '\0';
+        if (strcmp(art, ep_img_src[r]) == 0) continue;
+        snprintf(ep_img_src[r], sizeof(ep_img_src[r]), "%s", art);
+        if (art[0]) {
+            const struct image_settings settings = {
+                art, LV_ALIGN_LEFT_MID, (int16_t) thumb_w, (int16_t) thumb_h, 0, 0, 0, 0
+            };
+            update_image(ep_img[r], settings);
+            lv_obj_clear_flag(ep_img[r], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            clear_image(ep_img[r]);
+            lv_obj_add_flag(ep_img[r], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (ep_top + EP_ROWS < game_count)
+        lv_obj_clear_flag(ep_more, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(ep_more, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void update_hint(void) {
+    const char *shown = hint_shown;
+    const kid_game *g = game_count > 0 ? &games[current_game] : NULL;
+    const char *hint;
+
+    if (level == KID_LEVEL_EPISODES) {
+        hint = "#78E650 ^ v#  PICK    #78E650 A#  WATCH    #78E650 B#  BACK";
+    } else if (level == KID_LEVEL_SHOWS) {
+        hint = g && g->kind == KID_ITEM_SHOW ? "#78E650 < >#  PICK    #78E650 A#  OPEN    #78E650 B#  BACK"
+                                             : "#78E650 < >#  PICK    #78E650 A#  WATCH    #78E650 B#  BACK";
+    } else {
+        hint = g && g->kind == KID_ITEM_SHOWS ? "#78E650 < >#  PICK      #78E650 A#  OPEN"
+                                              : "#78E650 < >#  PICK      #78E650 A#  PLAY";
+    }
+
+    if (hint == shown) return;
+    hint_shown = hint;
+    kid_label_set_hint(lbl_hint, hint);
+}
+
+static void write_view(void) {
+    FILE *f = fopen(KID_VIEW_FILE, "w");
+    if (!f) return;
+    fprintf(f, "%d\n%d\n%d\n%s\n", level, shows_idx, episode_idx, show_open);
+    fclose(f);
+}
+
+static void read_view(void) {
+    level = KID_LEVEL_HOME;
+    shows_idx = episode_idx = 0;
+    show_open[0] = '\0';
+
+    FILE *f = fopen(KID_VIEW_FILE, "r");
+    if (!f) return;
+    char line[PATH_MAX];
+    int v[3] = {0};
+    for (int i = 0; i < 3 && fgets(line, sizeof(line), f); i++)
+        v[i] = atoi(line);
+    if (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        snprintf(show_open, sizeof(show_open), "%s", line);
+    }
+    fclose(f);
+
+    if (v[0] > KID_LEVEL_HOME && v[0] <= KID_LEVEL_EPISODES) level = v[0];
+    shows_idx = v[1];
+    episode_idx = v[2];
+    if (level == KID_LEVEL_EPISODES && !dir_exist(show_open)) level = KID_LEVEL_SHOWS;
+}
+
+static void show_level_ui(void) {
+    const int home = level == KID_LEVEL_HOME;
+
+    if (home) {
+        lv_obj_clear_flag(btn_power, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(btn_back, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ico_title, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(btn_power, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(btn_back, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(lbl_title, level == KID_LEVEL_SHOWS ? "SHOWS" : get_file_name(show_open));
+        lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(ico_title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_update_layout(lbl_title);
+        const int sh = device.mux.height;
+        lv_obj_align(lbl_title, LV_ALIGN_TOP_MID, 22, sh * 4 / 100 + 11);
+        lv_obj_align_to(ico_title, lbl_title, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    }
+
+    if (level == KID_LEVEL_EPISODES) {
+        lv_obj_clear_flag(pnl_eps, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(pnl_eps);
+    } else {
+        lv_obj_add_flag(pnl_eps, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(lbl_empty, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void scan_games(void);
+
+// Switch carousel level and land on item idx (-1 = the last item).
+static void enter_level(const int to, int idx) {
+    slide_finish();
+    pending_dir = move_dir = chain_count = 0;
+    power_focus = 0;
+
+    level = to;
+    if (level == KID_LEVEL_SHOWS)
+        scan_shows();
+    else if (level == KID_LEVEL_EPISODES)
+        scan_episodes();
+    else
+        scan_games();
+
+    // The videos went away (card changed): back to the games.
+    if (level != KID_LEVEL_HOME && game_count == 0) {
+        level = KID_LEVEL_HOME;
+        scan_games();
+        idx = -1;
+    }
+
+    if (idx < 0) idx = game_count - 1;
+    current_game = (idx >= 0 && idx < game_count) ? idx : 0;
+    for (int s = 0; s < slot_count; s++) tile_game[s] = -1;
+    ep_top = 0;
+    for (int r = 0; r < EP_ROWS; r++) ep_img_src[r][0] = '\0';
+
+    show_level_ui();
+    refresh_carousel();
+    refresh_focus();
+    zoom_fix_arm();
+    if (level == KID_LEVEL_HOME && game_count == 0) lv_obj_clear_flag(lbl_empty, LV_OBJ_FLAG_HIDDEN);
+    write_view();
+}
+
+static void ep_move(const int dir) {
+    const int to = current_game + dir;
+    if (to < 0 || to >= game_count) return;
+    play_sound(snd_navigate);
+    current_game = to;
+    ep_move_ms = SDL_GetTicks();
+    refresh_episodes();
+}
+
+static uint32_t ep_press_ms;
+
+static void handle_up_hold(void) {
+    if (level != KID_LEVEL_EPISODES || msg_open) return;
+    const uint32_t now = SDL_GetTicks();
+    if (now - ep_press_ms < KID_HOLD_MS || now - ep_move_ms < KID_CHAIN_MS) return;
+    ep_move(-1);
+}
+
+static void handle_down_hold(void) {
+    if (level != KID_LEVEL_EPISODES || msg_open) return;
+    const uint32_t now = SDL_GetTicks();
+    if (now - ep_press_ms < KID_HOLD_MS || now - ep_move_ms < KID_CHAIN_MS) return;
+    ep_move(+1);
+}
+
 static void handle_up(void) {
+    if (level == KID_LEVEL_EPISODES) {
+        if (msg_open) return;
+        ep_press_ms = SDL_GetTicks();
+        ep_move(-1);
+        return;
+    }
+    if (level != KID_LEVEL_HOME) return;
     if (msg_open || confirm_open || power_focus) return;
     play_sound(snd_navigate);
     power_focus = 1;
@@ -673,6 +1167,12 @@ static void handle_up(void) {
 }
 
 static void handle_down(void) {
+    if (level == KID_LEVEL_EPISODES) {
+        if (msg_open) return;
+        ep_press_ms = SDL_GetTicks();
+        ep_move(+1);
+        return;
+    }
     if (msg_open || confirm_open || !power_focus) return;
     play_sound(snd_navigate);
     power_focus = 0;
@@ -693,12 +1193,24 @@ static void handle_b(void) {
         play_sound(snd_back);
         power_focus = 0;
         refresh_focus();
+        return;
+    }
+
+    // Inside Shows, B goes back one level.
+    if (level == KID_LEVEL_EPISODES) {
+        play_sound(snd_back);
+        episode_idx = current_game;
+        enter_level(KID_LEVEL_SHOWS, shows_idx);
+    } else if (level == KID_LEVEL_SHOWS) {
+        play_sound(snd_back);
+        shows_idx = current_game;
+        enter_level(KID_LEVEL_HOME, -1);
     }
 }
 
 // The SD card can still be mounting at boot: look again while the list is empty.
 static void rescan_task(lv_timer_t *timer) {
-    if (game_count > 0) {
+    if (game_count > 0 || level != KID_LEVEL_HOME) {
         lv_timer_del(timer);
         return;
     }
@@ -817,10 +1329,7 @@ static void slide_step(void *var, const int32_t v) {
 // Scrolling: a tap glides one cover (KID_SLIDE_MS, easing out). Holding Left/Right chains
 // shorter, even-speed slides back to back, so the covers never stop between steps and
 // never get ahead of the slide. A tap during a slide is queued and runs right after it.
-static int move_dir;        // direction of the last move
-static int pending_dir;     // tapped during a slide: run next
 static uint32_t press_ms;   // when Left/Right went down
-static int chain_count;     // slides in a row while held
 
 static void do_move(int dir, int chained);
 
@@ -890,7 +1399,7 @@ static void move(const int dir) {
 }
 
 static void do_move(const int dir, const int chained) {
-    if (msg_open) return;
+    if (msg_open || level == KID_LEVEL_EPISODES) return;
     if (confirm_open) {
         if ((dir > 0) != confirm_yes) {
             play_sound(snd_navigate);
@@ -1023,14 +1532,34 @@ static void handle_a(void) {
     if (game_count <= 0) return;
 
     const kid_game *g = &games[current_game];
-    write_text_to_file(KID_IDX_FILE, "w", INT, current_game);
+
+    if (g->kind == KID_ITEM_SHOWS) {
+        play_sound(snd_confirm);
+        write_text_to_file(KID_IDX_FILE, "w", INT, current_game);
+        enter_level(KID_LEVEL_SHOWS, shows_idx);
+        return;
+    }
+    if (g->kind == KID_ITEM_SHOW) {
+        play_sound(snd_confirm);
+        shows_idx = current_game;
+        if (strcmp(show_open, g->path) != 0) episode_idx = 0;
+        snprintf(show_open, sizeof(show_open), "%s", g->path);
+        enter_level(KID_LEVEL_EPISODES, episode_idx);
+        return;
+    }
+
+    if (level == KID_LEVEL_HOME) write_text_to_file(KID_IDX_FILE, "w", INT, current_game);
+    if (level == KID_LEVEL_SHOWS) shows_idx = current_game;
+    if (level == KID_LEVEL_EPISODES) episode_idx = current_game;
+    write_view();
 
     char launch_path[PATH_MAX];
     snprintf(launch_path, sizeof(launch_path), "%s", g->path);
 
     if (!load_content(0, launch_path)) {
         play_sound(snd_error);
-        show_msg("THIS GAME ISN'T READY YET.\nASK DAD!");
+        show_msg(g->kind == KID_ITEM_VIDEO ? "THIS SHOW ISN'T READY YET.\nASK DAD!"
+                                           : "THIS GAME ISN'T READY YET.\nASK DAD!");
         return;
     }
 
@@ -1089,6 +1618,9 @@ int muxkid_main(void) {
 
     current_game = file_exist(KID_IDX_FILE) ? read_line_int_from(KID_IDX_FILE, 1) : 0;
     if (current_game < 0 || current_game >= game_count) current_game = 0;
+    read_view();
+    const int start_level = level;
+    level = KID_LEVEL_HOME;
 
     power_focus = 0;
     confirm_open = 0;
@@ -1099,6 +1631,10 @@ int muxkid_main(void) {
     last_bright_ms = 0;
     refresh_carousel();
     refresh_focus();
+
+    // Back from a show: return to the list it was picked from.
+    if (start_level != KID_LEVEL_HOME && shows_dir[0])
+        enter_level(start_level, start_level == KID_LEVEL_SHOWS ? shows_idx : episode_idx);
 
     lv_timer_t *rescan = game_count > 0 ? NULL : lv_timer_create(rescan_task, 2000, NULL);
     lv_timer_t *bat_timer = lv_timer_create(kid_battery_task, KID_BAT_POLL_MS, NULL);
@@ -1135,6 +1671,8 @@ int muxkid_main(void) {
             {
                 [mux_input_l2] = handle_l2,
                 [mux_input_r2] = handle_r2,
+                [mux_input_dpad_up] = handle_up_hold,
+                [mux_input_dpad_down] = handle_down_hold,
                 [mux_input_dpad_left] = handle_left_hold,
                 [mux_input_dpad_right] = handle_right_hold,
             },

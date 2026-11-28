@@ -17,6 +17,7 @@
 #include <common/platform/battery.h>
 #include <common/storage/download.h>
 #include <common/ui/orientation.h>
+#include <common/config/kidmode.h>
 
 #define WASABI_VERSION "1.0.0"
 
@@ -667,7 +668,7 @@ static int play_selected(void) {
             const video_library_entry *entry = &playlist_entries[selected];
             video_player_options options = {
                 .hardware_decode = config.video.hardware_decode,
-                .resume = config.video.resume,
+                .resume = config.video.resume || kid_child_active(),
                 .deinterlace = config.video.deinterlace,
                 .keep_history = config.video.keep_history,
                 .live = playlist_channels,
@@ -685,7 +686,7 @@ static int play_selected(void) {
     } else {
         const video_player_options options = {
             .hardware_decode = config.video.hardware_decode,
-            .resume = config.video.resume,
+            .resume = config.video.resume || kid_child_active(),
             .deinterlace = config.video.deinterlace,
             .keep_history = config.video.keep_history,
             .live = selected_live,
@@ -938,7 +939,7 @@ int main(const int argc, char **argv) {
         if (!title || !title[0]) title = video_title_from_uri(uri, derived_title, sizeof(derived_title));
         const video_player_options options = {
             .hardware_decode = config.video.hardware_decode,
-            .resume = config.video.resume,
+            .resume = config.video.resume || kid_child_active(),
             .deinterlace = config.video.deinterlace,
             .keep_history = config.video.keep_history,
             .live = live,

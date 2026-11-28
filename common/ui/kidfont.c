@@ -1,6 +1,8 @@
+#include <stdlib.h>
 #include <string.h>
 #include <common/ui/kidfont.h>
 #include <common/ui/common.h>
+#include <common/platform/device.h>
 #include <common/platform/battery.h>
 #include <common/storage/fileio.h>
 
@@ -233,32 +235,42 @@ const lv_font_t *kid_font(int scale) {
     return f;
 }
 
-static void kid_bg_draw_cb(lv_event_t *e) {
-    lv_obj_t *obj = lv_event_get_target(e);
-    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+// The kid background (navy gradient with a faint dot grid) is drawn once into a screen-sized
+// picture and shown as one image. Drawing the ~1350 dots one by one on every frame made
+// carousel slides slow, since a slide redraws most of the screen.
+static lv_img_dsc_t kid_bg_dsc;
+static lv_color_t *kid_bg_px;
 
-    lv_area_t a;
-    lv_obj_get_coords(obj, &a);
+static const lv_img_dsc_t *kid_bg_image(void) {
+    if (kid_bg_px) return &kid_bg_dsc;
 
-    lv_draw_rect_dsc_t dot;
-    lv_draw_rect_dsc_init(&dot);
-    dot.bg_color = lv_color_hex(KID_COL_BLUE);
-    dot.bg_opa = LV_OPA_10;
+    const int w = device.mux.width;
+    const int h = device.mux.height;
+    if (w <= 0 || h <= 0) return NULL;
 
-    // Only draw the dots inside the area LVGL is redrawing (often a small strip).
-    const lv_area_t *clip = draw_ctx->clip_area;
-    lv_coord_t y0 = a.y1 + 8, x0 = a.x1 + 8;
-    if (clip->y1 > y0) y0 += ((clip->y1 - y0 + 15) / 16) * 16;
-    if (clip->x1 > x0) x0 += ((clip->x1 - x0 + 15) / 16) * 16;
-    const lv_coord_t y_end = LV_MIN(a.y2, clip->y2 + 1);
-    const lv_coord_t x_end = LV_MIN(a.x2, clip->x2 + 1);
+    kid_bg_px = malloc((size_t) w * (size_t) h * sizeof(lv_color_t));
+    if (!kid_bg_px) return NULL;
 
-    for (lv_coord_t y = y0; y < y_end; y += 16) {
-        for (lv_coord_t x = x0; x < x_end; x += 16) {
-            const lv_area_t d = {x, y, (lv_coord_t) (x + 1), (lv_coord_t) (y + 1)};
-            lv_draw_rect(draw_ctx, &dot, &d);
-        }
+    const lv_color_t top = lv_color_hex(KID_COL_BG);
+    const lv_color_t bottom = lv_color_hex(KID_COL_BG_LOW);
+    const lv_color_t blue = lv_color_hex(KID_COL_BLUE);
+
+    for (int y = 0; y < h; y++) {
+        // Same vertical blend as the old LVGL gradient, with dots (2x2 every 16 px) mixed in at 10%.
+        const lv_color_t row = lv_color_mix(bottom, top, (lv_opa_t) (h > 1 ? y * 255 / (h - 1) : 0));
+        const lv_color_t dot = lv_color_mix(blue, row, LV_OPA_10);
+        const int dot_row = y >= 8 && (y - 8) % 16 < 2;
+        lv_color_t *line = kid_bg_px + (size_t) y * (size_t) w;
+        for (int x = 0; x < w; x++) line[x] = (dot_row && x >= 8 && (x - 8) % 16 < 2) ? dot : row;
     }
+
+    kid_bg_dsc.header.always_zero = 0;
+    kid_bg_dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+    kid_bg_dsc.header.w = (uint32_t) w;
+    kid_bg_dsc.header.h = (uint32_t) h;
+    kid_bg_dsc.data_size = (uint32_t) ((size_t) w * (size_t) h * sizeof(lv_color_t));
+    kid_bg_dsc.data = (const uint8_t *) kid_bg_px;
+    return &kid_bg_dsc;
 }
 
 void kid_style_background(lv_obj_t *obj) {
@@ -266,7 +278,17 @@ void kid_style_background(lv_obj_t *obj) {
     lv_obj_set_style_bg_grad_color(obj, lv_color_hex(KID_COL_BG_LOW), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_event_cb(obj, kid_bg_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    const lv_img_dsc_t *bg = kid_bg_image();
+    if (!bg) return; // out of memory: plain gradient, no dots
+
+    lv_obj_t *img = lv_img_create(obj);
+    lv_img_set_src(img, bg);
+    lv_obj_set_size(img, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_add_flag(img, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(img, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_move_background(img);
 }
 
 static void kid_style_bar(lv_obj_t *panel, lv_obj_t *icon, lv_obj_t *bar, const uint32_t icon_col, const uint32_t bar_col) {

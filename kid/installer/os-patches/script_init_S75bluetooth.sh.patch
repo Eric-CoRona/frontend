@@ -1,0 +1,16 @@
+--- a/opt/muos/script/init/S75bluetooth.sh
++++ b/opt/muos/script/init/S75bluetooth.sh
+@@ -15,6 +15,13 @@
+ 			SET_STATE unavailable
+ 			exit 0
+ 		fi
++		# Kid mode (kid-mode install): Bluetooth stays off. Not checked for stop, so it can
++		# still be shut down cleanly. Parent mode is not considered: it only exists after boot.
++		if [ -e /opt/muos/config/kidmode ]; then
++			command -v rfkill >/dev/null 2>&1 && rfkill block bluetooth 2>/dev/null
++			SET_STATE unavailable
++			exit 0
++		fi
+ 		;;
+ esac
+ 

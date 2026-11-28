@@ -1,0 +1,40 @@
+--- a/opt/muos/script/init/S99muos.sh
++++ b/opt/muos/script/init/S99muos.sh
+@@ -100,7 +100,37 @@
+ 	return 1
+ }
+ 
++# Kid mode (kid-mode install): if the clock is behind the last time kid mode saved
++# (muhotkey every 10 minutes, halt.sh at shutdown), move it forward to that time and
++# write it to the RTC. Runs before muhotkey and chrony start. Silent and never fatal.
++KID_CLOCK_RESTORE() {
++	[ -e /opt/muos/config/kidmode ] || return 0
++	[ -r /opt/muos/config/kid_clock ] || return 0
++
++	KID_SAVED=
++	read -r KID_SAVED </opt/muos/config/kid_clock 2>/dev/null
++	case "$KID_SAVED" in '' | *[!0-9]*) return 0 ;; esac
++	[ "$KID_SAVED" -gt 1735689600 ] || return 0
++
++	KID_NOW=$(date +%s 2>/dev/null)
++	case "$KID_NOW" in '' | *[!0-9]*) return 0 ;; esac
++	[ "$KID_NOW" -lt "$KID_SAVED" ] || return 0
++
++	date -s "@$KID_SAVED" >/dev/null 2>&1 || return 0
++
++	KID_RTC=$(GET_VAR "device" "board/rtc_clock" 2>/dev/null)
++	if command -v hwclock >/dev/null 2>&1 && [ -n "$KID_RTC" ] && [ -e "$KID_RTC" ]; then
++		if command -v timeout >/dev/null 2>&1; then
++			timeout 5 hwclock -f "$KID_RTC" --systohc --utc >/dev/null 2>&1
++		else
++			hwclock -f "$KID_RTC" --systohc --utc >/dev/null 2>&1
++		fi
++	fi
++	return 0
++}
++
+ DO_START() {
++	KID_CLOCK_RESTORE
+ 	CAPTURE_G350_PSTORE
+ 
+ 	if [ "$FACTORY_RESET" -eq 1 ]; then

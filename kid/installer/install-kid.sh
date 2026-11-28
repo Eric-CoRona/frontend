@@ -1,0 +1,436 @@
+#!/bin/bash
+# Install kid mode onto a muOS 2606.0 SD card attached to WSL.
+#
+# What goes where (all staged in Downloads\kidmode-2606, checked against its SHA256SUMS):
+#   ROOTFS (ext4)  /opt/muos/frontend/  lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn
+#                                       muhotkey (kid idle sleep) muxcharge (kid charging screen)
+#                  /opt/muos/script/var/audio.sh   (kid boot volume: 20%, or 0 if it was muted)
+#                  /opt/muos/script/init/S75bluetooth.sh (Bluetooth stays off in kid mode)
+#                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
+#                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
+#                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot)
+#                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0
+#                  /opt/muos/script/var/theme.sh   (kid shut-down/restart splash in SHOW_SPLASH;
+#                                                   staged as os/script/var/theme.sh, stock copy in
+#                                                   ~/muos-build/os-stock)
+#                                       (libraries first, so a program never runs against an old library)
+#                  /opt/muos/share/kid/ shutdown.png reboot.png      (new files, no stock version)
+#                  /opt/muos/config/kidmode                          (the kid mode switch)
+#                  /opt/muos/config/settings/advanced/led = 1        (power LED on all the time; old value backed up)
+#   BOOT (FAT)     /bootlogo.bmp                                     (kid boot splash)
+#   storage (exFAT) MUOS/info/catalogue/Nintendo Game Boy Advance/box/<ROM name>.png   (box art)
+#
+# Safety rules:
+#   * Every card file is checked before anything changes. A frontend file must be stock 2606.0,
+#     an earlier kid build (~/muos-build/kid-previous.sha256) with its stock backup on the PC, or
+#     this build. The boot logo must be a muOS logo (~/muos-build/bootlogo-stock.sha256), an
+#     earlier kid logo, or ours. Anything else stops the run with nothing changed.
+#   * Stock files are backed up to ~/muos-build/stock-backup and Downloads\kidmode-2606\stock-backup
+#     and hash-checked before anything is replaced.
+#   * Existing box art with different content is backed up (stock-backup/boxart) before overwrite.
+#   * Files are written to a temp name and renamed; owner and mode match the original on ext4.
+#
+# Note: installing or changing a muOS theme rewrites bootlogo.bmp (theme.sh UPDATE_BOOTLOGO);
+# re-run this script afterwards to put the kid logo back.
+#
+# Before running: pass the USB card reader into WSL with usbipd-win (admin PowerShell):
+#   usbipd list                       (find the reader's BUSID)
+#   usbipd bind --busid <BUSID>       (once)
+#   usbipd attach --wsl --busid <BUSID>
+# (wsl --mount does not work for USB card readers.)
+# Then, in Ubuntu:
+#   sudo bash ~/muos-build/install-kid.sh
+# Afterwards: usbipd detach --busid <BUSID>
+#
+#   sudo bash ~/muos-build/install-kid.sh --restore      back to stock: stock files and logo back,
+#                                                        share/kid and our box art removed (backed-up
+#                                                        box art put back), switch removed
+#   sudo bash ~/muos-build/install-kid.sh --kidmode-off  only removes the switch
+#
+# Every run (install, --restore, --kidmode-off) first copies MUOS/save to
+# Documents\muOS-save-backups\<date> and stops if that backup cannot be verified.
+
+set -eu
+
+[ "$(id -u)" = 0 ] || { echo "Run with sudo: sudo bash $0" >&2; exit 1; }
+
+USER_HOME=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+# Windows home folder (Downloads, Documents): KID_WIN_HOME, or the one user folder under
+# /mnt/c/Users that has Downloads/kidmode-2606.
+WIN_HOME=${KID_WIN_HOME:-}
+if [ -z "$WIN_HOME" ]; then
+	for d in /mnt/c/Users/*/; do [ -d "${d}Downloads/kidmode-2606" ] && WIN_HOME=${d%/}; done
+fi
+[ -n "$WIN_HOME" ] || { echo "Can't find Downloads/kidmode-2606 under /mnt/c/Users; set KID_WIN_HOME=/mnt/c/Users/<you>." >&2; exit 1; }
+NEW="$WIN_HOME/Downloads/kidmode-2606"
+STOCK_REF="$USER_HOME/muos-image/stock-frontend/frontend"
+OS_STOCK_REF="$USER_HOME/muos-build/os-stock"
+BACKUP="$USER_HOME/muos-build/stock-backup"
+WIN_BACKUP="$NEW/stock-backup"
+PREVIOUS="$USER_HOME/muos-build/kid-previous.sha256"
+BOOTLOGO_STOCK="$USER_HOME/muos-build/bootlogo-stock.sha256"
+MNT=/mnt/muos-root
+BOOTMNT=/mnt/muos-boot
+STOREMNT=/mnt/muos-store
+FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
+# Everything staged under share-kid/ (splash images and sound/*.wav), as paths relative to share/kid
+SHARE_FILES=$(cd "$NEW/share-kid" 2>/dev/null && find . -type f | sed 's|^\./||' | sort)
+BOX_REL="MUOS/info/catalogue/Nintendo Game Boy Advance/box"
+MODE=${1:-install}
+
+# Where a FILES entry lives on the card and where its stock 2606.0 copy is kept on the PC.
+# Entries starting with os/ are muOS system files under /opt/muos (e.g. os/script/var/theme.sh).
+card() { case "$1" in os/*) printf '%s' "$MNT/opt/muos/${1#os/}" ;; *) printf '%s' "$FE/$1" ;; esac; }
+stock() { case "$1" in os/*) printf '%s' "$OS_STOCK_REF/${1#os/}" ;; *) printf '%s' "$STOCK_REF/$1" ;; esac; }
+
+case "$MODE" in
+	install|--restore|--kidmode-off) ;;
+	*) echo "usage: sudo bash $0 [--restore|--kidmode-off]" >&2; exit 2 ;;
+esac
+
+# --- find the card's partitions -----------------------------------------------
+# blkid reads labels straight from the disk (WSL has no udev database for lsblk to use)
+find_part() { # <label or -> <fstype> <disk or ->
+	local found="" dev
+	for dev in $(blkid -c /dev/null -o device -t TYPE="$2" 2>/dev/null || true); do
+		[ "$1" = - ] || [ "$(blkid -c /dev/null -o value -s LABEL "$dev")" = "$1" ] || continue
+		[ "$3" = - ] || [ "/dev/$(lsblk -no PKNAME "$dev")" = "$3" ] || continue
+		[ -z "$found" ] || { echo "More than one $2 partition labelled $1. Stopping." >&2; exit 1; }
+		found=$dev
+	done
+	printf '%s' "$found"
+}
+PART=$(find_part ROOTFS ext4 -)
+if [ -z "$PART" ]; then
+	echo "No ext4 partition labelled ROOTFS found." >&2
+	lsblk -o NAME,SIZE,LABEL,FSTYPE,MOUNTPOINTS >&2
+	echo "Is the reader attached with: usbipd attach --wsl --busid <BUSID> ?" >&2
+	exit 1
+fi
+DISK=/dev/$(lsblk -no PKNAME "$PART")
+SIZE_GB=$(( $(lsblk -bdno SIZE "$DISK") / 1000000000 ))
+echo "Card: $DISK (${SIZE_GB} GB), root partition $PART"
+if [ "$SIZE_GB" -lt 100 ] || [ "$SIZE_GB" -gt 140 ]; then
+	echo "That disk is not the ~128 GB card. Stopping." >&2
+	exit 1
+fi
+BOOTPART=$(find_part BOOT vfat "$DISK")
+[ -n "$BOOTPART" ] || { echo "No FAT partition labelled BOOT on $DISK. Stopping." >&2; exit 1; }
+STOREPART=$(find_part - exfat "$DISK")
+[ -n "$STOREPART" ] || { echo "No exFAT storage partition on $DISK. Stopping." >&2; exit 1; }
+echo "Boot partition $BOOTPART, storage partition $STOREPART"
+
+modprobe exfat 2>/dev/null || true
+mkdir -p "$MNT" "$BOOTMNT" "$STOREMNT"
+mountpoint -q "$MNT" || mount "$PART" "$MNT"
+mountpoint -q "$BOOTMNT" || mount -t vfat "$BOOTPART" "$BOOTMNT"
+mountpoint -q "$STOREMNT" || mount -t exfat "$STOREPART" "$STOREMNT"
+trap 'sync; for m in "$STOREMNT" "$BOOTMNT" "$MNT"; do mountpoint -q "$m" && umount "$m" && echo "Unmounted $m."; done' EXIT
+
+FE="$MNT/opt/muos/frontend"
+CFG="$MNT/opt/muos/config"
+SHARE="$MNT/opt/muos/share"
+KIDDIR="$SHARE/kid"
+BL="$BOOTMNT/bootlogo.bmp"
+BOX="$STOREMNT/$BOX_REL"
+for f in $FILES; do
+	[ -f "$(card "$f")" ] || { echo "$PART does not look like a muOS root filesystem (no /opt/muos/frontend/$f)." >&2; exit 1; }
+done
+[ -d "$CFG" ] && [ -d "$SHARE" ] || { echo "No /opt/muos/config or /opt/muos/share on $PART." >&2; exit 1; }
+[ -f "$BL" ] || { echo "No bootlogo.bmp on the BOOT partition." >&2; exit 1; }
+[ -d "$STOREMNT/MUOS" ] || { echo "No MUOS folder on the storage partition." >&2; exit 1; }
+
+# --- back up the game saves first (every run, before anything on the card changes) ---
+# Same layout as Backup-Saves.ps1: Documents\muOS-save-backups\<yyyy-MM-dd_HHmm>\save\...,
+# every file hash-checked, newest 30 kept. Read-only on the card. A failed backup stops the run.
+SAVE_BACKUP_ROOT=${KID_SAVE_BACKUP_ROOT:-$WIN_HOME/Documents/muOS-save-backups}
+backup_saves() {
+	local src="$STOREMNT/MUOS/save" stamp dest n=2
+	SAVE_BACKUP_DEST=""
+	if [ ! -d "$src" ]; then
+		echo "No MUOS/save on the card yet; no saves to back up"
+		return 0
+	fi
+	stamp=$(date +%Y-%m-%d_%H%M)
+	dest="$SAVE_BACKUP_ROOT/$stamp"
+	while [ -e "$dest" ]; do dest="$SAVE_BACKUP_ROOT/$stamp-$n"; n=$((n + 1)); done
+	mkdir -p "$dest" || return 1
+	cp -r "$src" "$dest/save" || return 1
+	# every file copied byte-for-byte?
+	local want got
+	want=$(cd "$src" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+	got=$(cd "$dest/save" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+	[ "$want" = "$got" ] || return 1
+	SAVE_BACKUP_DEST=$dest
+	echo "Backed up $(find "$src" -type f | wc -l) save files to ${dest#$WIN_HOME/}"
+	# keep the newest 30 dated backups
+	find "$SAVE_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+		-regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}(-[0-9]+)?' -printf '%f\n' |
+		sort -r | tail -n +31 | while IFS= read -r old; do rm -rf "${SAVE_BACKUP_ROOT:?}/$old"; done
+	return 0
+}
+backup_saves || { echo "Save backup failed. Stopping before anything on the card changes." >&2; exit 1; }
+
+# --- carousel slide timing (written once per boot by the picker, first 30 slides) ---
+# Shown and copied to the PC on every run (read-only here); an install removes it afterwards so
+# the next boot measures fresh, and --restore removes it like kid_clock.
+PERF_FILE="$MNT/opt/muos/config/kid_slide_perf"
+if [ -f "$PERF_FILE" ]; then
+	echo "Carousel slide timing from the card:"
+	sed 's/^/    /' "$PERF_FILE"
+	perf_dest=${SAVE_BACKUP_DEST:-$SAVE_BACKUP_ROOT/$(date +%Y-%m-%d_%H%M)-perf}
+	mkdir -p "$perf_dest" && cp "$PERF_FILE" "$perf_dest/kid_slide_perf.txt" &&
+		echo "Copied it to ${perf_dest#$WIN_HOME/}/kid_slide_perf.txt"
+fi
+
+# A missing file never matches anything (each gets its own marker instead of an empty hash)
+sha() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; else printf 'missing:%s' "$1"; fi; }
+listed() { grep -q "^$(sha "$1") " "$2" 2>/dev/null; } # <file> <hash list>
+is_stock() { [ "$(sha "$(card "$1")")" = "$(sha "$(stock "$1")")" ]; }
+# Box art we have ever staged (this build's SHA256SUMS or an earlier one recorded in kid-previous)
+is_our_box() { listed "$1" "$NEW/SHA256SUMS" || listed "$1" "$PREVIOUS"; }
+
+# ext4: keep owner and mode of the file being replaced; temp file + rename
+put() {
+	local src=$1 f=$2
+	install -o "$(stat -c %u "$(card "$f")")" -g "$(stat -c %g "$(card "$f")")" -m "$(stat -c %a "$(card "$f")")" \
+		"$src" "$(card "$f").kidnew"
+	mv -f "$(card "$f").kidnew" "$(card "$f")"
+}
+# FAT/exFAT: no owner or mode; temp file + rename
+put_plain() { cp "$1" "$2.kidnew" && mv -f "$2.kidnew" "$2"; }
+
+# muOS settings kid mode changes (one-line files under /opt/muos/config). The first install
+# backs up each original value to stock-backup/config/<key with / as ->; --restore writes it back.
+#   settings/advanced/led=1            power LED on the whole time (launch.sh writes it to work_led)
+#   settings/network/boot=0            no Wi-Fi connection at boot (S02network.sh CONNECT_ON_BOOT)
+#   settings/general/startup=launcher  nothing resumes before the kid picker (frontend.sh)
+#   settings/advanced/random_theme=0   no random theme at shutdown (halt.sh), keeps the kid boot logo
+KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0"
+setting_backup() { printf '%s' "$BACKUP/config/$(printf '%s' "$1" | tr '/' '-')"; }
+set_setting() { # <key> <value>: rewrite the one-line setting, keeping its owner and mode
+	local f="$CFG/$1"
+	printf '%s' "$2" >"$f.kidnew"
+	chown --reference="$f" "$f.kidnew"
+	chmod --reference="$f" "$f.kidnew"
+	mv -f "$f.kidnew" "$f"
+}
+
+if [ "$MODE" = "--kidmode-off" ]; then
+	rm -f "$CFG/kidmode"
+	echo "Kid mode switch removed."
+	exit 0
+fi
+
+if [ "$MODE" = "--restore" ]; then
+	# Check everything first, change nothing unless every part can be restored
+	for f in $FILES; do
+		is_stock "$f" && continue
+		[ -f "$BACKUP/$f" ] || { echo "$f is not stock and there is no backup in $BACKUP. Nothing changed." >&2; exit 1; }
+		[ "$(sha "$BACKUP/$f")" = "$(sha "$(stock "$f")")" ] || { echo "Backup of $f is not the stock 2606.0 file. Nothing changed." >&2; exit 1; }
+	done
+	if ! listed "$BL" "$BOOTLOGO_STOCK"; then
+		[ -f "$BACKUP/bootlogo.bmp" ] || { echo "bootlogo.bmp is not a muOS logo and there is no backup. Nothing changed." >&2; exit 1; }
+		listed "$BACKUP/bootlogo.bmp" "$BOOTLOGO_STOCK" || { echo "Backup of bootlogo.bmp is not a known muOS logo. Nothing changed." >&2; exit 1; }
+	fi
+
+	for f in $FILES; do
+		if is_stock "$f"; then echo "$f: already stock"; continue; fi
+		put "$BACKUP/$f" "$f"
+		if is_stock "$f"; then echo "Restored $f"; else echo "MISMATCH restoring $f" >&2; exit 1; fi
+	done
+	if listed "$BL" "$BOOTLOGO_STOCK"; then
+		echo "bootlogo.bmp: already a muOS logo"
+	else
+		put_plain "$BACKUP/bootlogo.bmp" "$BL"
+		if [ "$(sha "$BL")" = "$(sha "$BACKUP/bootlogo.bmp")" ]; then echo "Restored bootlogo.bmp"; else echo "MISMATCH restoring bootlogo.bmp" >&2; exit 1; fi
+	fi
+	# share/kid only ever held our files: remove them and the folder
+	for s in $SHARE_FILES; do [ -e "$KIDDIR/$s" ] && rm -f "$KIDDIR/$s" && echo "Removed share/kid/$s"; done
+	[ -d "$KIDDIR/sound" ] && rmdir "$KIDDIR/sound" 2>/dev/null && echo "Removed share/kid/sound"
+	[ -d "$KIDDIR" ] && rmdir "$KIDDIR" 2>/dev/null && echo "Removed share/kid"
+	[ -d "$KIDDIR" ] && echo "share/kid kept: it holds files this script did not put there"
+	# Box art: put backed-up originals back, remove the ones we added
+	if [ -d "$BOX" ]; then
+		for b in "$NEW"/boxart/*.png; do
+			n=$(basename "$b")
+			[ -f "$BOX/$n" ] || continue
+			if [ -f "$BACKUP/boxart/$n" ]; then
+				put_plain "$BACKUP/boxart/$n" "$BOX/$n"; echo "Restored box art $n"
+			elif is_our_box "$BOX/$n"; then
+				rm -f "$BOX/$n"; echo "Removed box art $n"
+			else
+				echo "Box art $n is not ours, left alone"
+			fi
+		done
+	fi
+	# Power LED setting back to what it was before the first install
+	# muOS settings back to what they were before the first install
+	for kv in $KID_SETTINGS; do
+		k=${kv%%=*}; b=$(setting_backup "$k")
+		if [ -f "$b" ] && [ -f "$CFG/$k" ]; then
+			set_setting "$k" "$(cat "$b")"
+			echo "Restored $k to $(cat "$CFG/$k")"
+		fi
+	done
+	rm -f "$CFG/kidmode" "$CFG/kid_clock" "$CFG/kid_slide_perf"
+	sync
+	echo "Back to stock: files and boot logo restored, kid extras removed, kid mode switch removed."
+	exit 0
+fi
+
+# --- install: check the staged files -------------------------------------------
+for f in $FILES bootlogo.bmp; do
+	grep -qF "  $f" "$NEW/SHA256SUMS" || { echo "$f is not listed in $NEW/SHA256SUMS." >&2; exit 1; }
+done
+for s in $SHARE_FILES; do
+	grep -qF "  share-kid/$s" "$NEW/SHA256SUMS" || { echo "share-kid/$s is not listed in $NEW/SHA256SUMS." >&2; exit 1; }
+done
+(cd "$NEW" && sha256sum -c --quiet SHA256SUMS) || { echo "Kid-mode files in $NEW fail their SHA-256 check." >&2; exit 1; }
+
+# --- check every card file before changing anything ----------------------------
+for f in $FILES; do
+	if [ "$(sha "$(card "$f")")" = "$(sha "$NEW/$f")" ]; then
+		echo "$f: this kid-mode build is already on the card"
+	elif is_stock "$f"; then
+		echo "$f: stock 2606.0"
+	elif listed "$(card "$f")" "$PREVIOUS"; then
+		[ -f "$BACKUP/$f" ] || { echo "$f is an earlier kid-mode build but there is no stock backup in $BACKUP. Stopping, nothing changed." >&2; exit 1; }
+		echo "$f: earlier kid-mode build (stock backup already on the PC)"
+	else
+		echo "$f on the card is neither stock 2606.0 nor a known kid-mode build. Stopping, nothing changed." >&2
+		exit 1
+	fi
+done
+if [ "$(sha "$BL")" = "$(sha "$NEW/bootlogo.bmp")" ]; then
+	echo "bootlogo.bmp: this kid-mode logo is already on the card"
+elif listed "$BL" "$BOOTLOGO_STOCK"; then
+	echo "bootlogo.bmp: muOS logo"
+elif listed "$BL" "$PREVIOUS"; then
+	[ -f "$BACKUP/bootlogo.bmp" ] || { echo "bootlogo.bmp is an earlier kid-mode logo but there is no backup. Stopping, nothing changed." >&2; exit 1; }
+	echo "bootlogo.bmp: earlier kid-mode logo (muOS logo backup already on the PC)"
+else
+	echo "bootlogo.bmp on the card is not a known muOS or kid-mode logo. Stopping, nothing changed." >&2
+	exit 1
+fi
+for s in $SHARE_FILES; do
+	t="$KIDDIR/$s"
+	[ -e "$t" ] || continue
+	if [ "$(sha "$t")" = "$(sha "$NEW/share-kid/$s")" ]; then echo "share/kid/$s: already on the card"
+	elif listed "$t" "$PREVIOUS"; then echo "share/kid/$s: earlier kid-mode version"
+	else echo "share/kid/$s exists and is not ours. Stopping, nothing changed." >&2; exit 1
+	fi
+done
+
+# --- back up stock files ------------------------------------------------------
+for f in $FILES; do
+	is_stock "$f" || continue
+	if [ -f "$BACKUP/$f" ] && [ "$(sha "$BACKUP/$f")" = "$(sha "$(card "$f")")" ]; then
+		echo "$f: stock backup already on the PC"
+		continue
+	fi
+	mkdir -p "$(dirname "$BACKUP/$f")" "$(dirname "$WIN_BACKUP/$f")"
+	cp -p "$(card "$f")" "$BACKUP/$f"
+	cp "$(card "$f")" "$WIN_BACKUP/$f"
+	[ "$(sha "$BACKUP/$f")" = "$(sha "$(card "$f")")" ] || { echo "Backup of $f did not verify. Stopping." >&2; exit 1; }
+	echo "Backed up stock $f  ($(stat -c '%U:%G %a' "$(card "$f")"))"
+done
+if listed "$BL" "$BOOTLOGO_STOCK"; then
+	if [ -f "$BACKUP/bootlogo.bmp" ] && [ "$(sha "$BACKUP/bootlogo.bmp")" = "$(sha "$BL")" ]; then
+		echo "bootlogo.bmp: backup already on the PC"
+	else
+		mkdir -p "$BACKUP" "$WIN_BACKUP"
+		cp "$BL" "$BACKUP/bootlogo.bmp"
+		cp "$BL" "$WIN_BACKUP/bootlogo.bmp"
+		[ "$(sha "$BACKUP/bootlogo.bmp")" = "$(sha "$BL")" ] || { echo "Backup of bootlogo.bmp did not verify. Stopping." >&2; exit 1; }
+		echo "Backed up the card's bootlogo.bmp"
+	fi
+fi
+# Box art already on the card with different content that is not ours: back it up once
+if [ -d "$BOX" ]; then
+	for b in "$NEW"/boxart/*.png; do
+		n=$(basename "$b"); t="$BOX/$n"
+		[ -f "$t" ] || continue
+		[ "$(sha "$t")" = "$(sha "$b")" ] && continue
+		is_our_box "$t" && continue
+		[ -f "$BACKUP/boxart/$n" ] && continue
+		mkdir -p "$BACKUP/boxart" "$WIN_BACKUP/boxart"
+		cp "$t" "$BACKUP/boxart/$n"; cp "$t" "$WIN_BACKUP/boxart/$n"
+		[ "$(sha "$BACKUP/boxart/$n")" = "$(sha "$t")" ] || { echo "Backup of box art $n did not verify. Stopping." >&2; exit 1; }
+		echo "Backed up existing box art $n"
+	done
+fi
+chown -R "${SUDO_USER:-root}": "$BACKUP"
+
+# --- install (libraries first) ------------------------------------------------
+for f in $FILES; do
+	[ "$(sha "$(card "$f")")" = "$(sha "$NEW/$f")" ] && continue
+	put "$NEW/$f" "$f"
+	echo "Installed $f  ($(stat -c '%U:%G %a' "$(card "$f")"))"
+done
+if [ "$(sha "$BL")" != "$(sha "$NEW/bootlogo.bmp")" ]; then
+	put_plain "$NEW/bootlogo.bmp" "$BL"
+	echo "Installed bootlogo.bmp on the BOOT partition"
+fi
+# share/kid: new folder and files, owned like the share folder itself, 755 / 644
+if [ ! -d "$KIDDIR" ]; then
+	install -d -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 755 "$KIDDIR"
+fi
+for s in $SHARE_FILES; do
+	[ -f "$KIDDIR/$s" ] && [ "$(sha "$KIDDIR/$s")" = "$(sha "$NEW/share-kid/$s")" ] && continue
+	[ -d "$(dirname "$KIDDIR/$s")" ] || install -d -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 755 "$(dirname "$KIDDIR/$s")"
+	install -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 644 "$NEW/share-kid/$s" "$KIDDIR/$s.kidnew"
+	mv -f "$KIDDIR/$s.kidnew" "$KIDDIR/$s"
+	echo "Installed share/kid/$s"
+done
+mkdir -p "$BOX"
+for b in "$NEW"/boxart/*.png; do
+	n=$(basename "$b")
+	[ -f "$BOX/$n" ] && [ "$(sha "$BOX/$n")" = "$(sha "$b")" ] && continue
+	put_plain "$b" "$BOX/$n"
+	echo "Installed box art $n"
+done
+
+# --- muOS settings (power LED, Wi-Fi at boot, startup, random theme) -----------
+for kv in $KID_SETTINGS; do
+	k=${kv%%=*}; v=${kv#*=}; b=$(setting_backup "$k")
+	if [ ! -f "$CFG/$k" ]; then
+		echo "No $k on the card; left as is"
+		continue
+	fi
+	if [ ! -f "$b" ]; then
+		mkdir -p "$(dirname "$b")"
+		cp "$CFG/$k" "$b"
+		chown -R "${SUDO_USER:-root}": "$BACKUP/config"
+		echo "Backed up $k ($(cat "$b"))"
+	fi
+	if [ "$(cat "$CFG/$k")" != "$v" ]; then
+		set_setting "$k" "$v"
+		echo "Set $k = $v"
+	fi
+done
+
+# --- kid mode switch ----------------------------------------------------------
+if [ ! -e "$CFG/kidmode" ]; then
+	install -o "$(stat -c %u "$CFG")" -g "$(stat -c %g "$CFG")" -m 644 /dev/null "$CFG/kidmode"
+fi
+echo "Kid mode switch: $(ls -l "$CFG/kidmode")"
+
+# measured timing has been copied to the PC above; start fresh on the next boot
+[ -f "$PERF_FILE" ] && rm -f "$PERF_FILE" && echo "Removed kid_slide_perf from the card (next boot measures fresh)"
+
+# --- verify -------------------------------------------------------------------
+sync
+OK=1
+check() { if [ "$(sha "$1")" = "$(sha "$2")" ]; then echo "VERIFIED $3"; else echo "MISMATCH $3" >&2; OK=0; fi; }
+for f in $FILES; do check "$(card "$f")" "$NEW/$f" "$f"; done
+check "$BL" "$NEW/bootlogo.bmp" bootlogo.bmp
+for s in $SHARE_FILES; do check "$KIDDIR/$s" "$NEW/share-kid/$s" "share/kid/$s"; done
+for b in "$NEW"/boxart/*.png; do n=$(basename "$b"); check "$BOX/$n" "$b" "box art $n"; done
+for kv in $KID_SETTINGS; do
+	k=${kv%%=*}; v=${kv#*=}
+	[ -f "$CFG/$k" ] || continue
+	if [ "$(cat "$CFG/$k")" = "$v" ]; then echo "VERIFIED $k = $v"; else echo "MISMATCH $k" >&2; OK=0; fi
+done
+[ "$OK" = 1 ] || exit 1
+echo "All done. Now detach the reader: usbipd detach --busid <BUSID>"

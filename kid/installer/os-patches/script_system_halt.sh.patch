@@ -1,0 +1,40 @@
+--- a/opt/muos/script/system/halt.sh
++++ b/opt/muos/script/system/halt.sh
+@@ -114,6 +114,15 @@
+ 	done
+ }
+ 
++# Kid mode (kid-mode install): put the live volume at the kid boot level (20%, or 0 when
++# muted) before the audio state is stored, so the next boot starts there before any sound.
++if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
++	KID_VOL=$(GET_BOOT_AUDIO_VOLUME 2>/dev/null)
++	case "$KID_VOL" in
++		'' | *[!0-9]*) ;;
++		*) wpctl set-volume @DEFAULT_AUDIO_SINK@ "${KID_VOL}%" >/dev/null 2>&1 ;;
++	esac
++fi
+ /opt/muos/script/init/S80pipewire.sh store
+ SET_SAVED_AUDIO_VOLUME "$(GET_BOOT_AUDIO_VOLUME)"
+ VOLUME_RAMP down
+@@ -226,6 +235,21 @@
+ LOG_INFO "$0" 0 "HALT" "Disabling swap"
+ RUN_WITH_TIMEOUT 5 1 swapoff -a || LOG_WARN "$0" 0 "HALT" "Swap disable did not complete"
+ 
++# Kid mode (kid-mode install): remember the time at shutdown, so a fully drained battery
++# cannot send the clock back to the past (S99muos.sh restores it). Only sane times are kept.
++if [ -e /opt/muos/config/kidmode ]; then
++	KID_NOW=$(date +%s 2>/dev/null)
++	case "$KID_NOW" in
++		'' | *[!0-9]*) ;;
++		*)
++			if [ "$KID_NOW" -gt 1735689600 ]; then
++				printf '%s\n' "$KID_NOW" >/opt/muos/config/kid_clock.halt.tmp 2>/dev/null &&
++					mv -f /opt/muos/config/kid_clock.halt.tmp /opt/muos/config/kid_clock 2>/dev/null
++			fi
++			;;
++	esac
++fi
++
+ # hwclock can hang if the RTC I2C bus is in a bad state apparently
+ RTC_CLOCK=$(GET_VAR "device" "board/rtc_clock")
+ if command -v hwclock >/dev/null 2>&1 && [ -n "$RTC_CLOCK" ] && [ -e "$RTC_CLOCK" ]; then

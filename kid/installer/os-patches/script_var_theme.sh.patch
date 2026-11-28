@@ -1,0 +1,22 @@
+--- a/opt/muos/script/var/theme.sh
++++ b/opt/muos/script/var/theme.sh
+@@ -387,6 +387,19 @@
+ 
+ 	FBCON_DISABLE
+ 
++	# Kid mode (kid-mode install): the shut-down and restart screens match the kid frontend.
++	# Skipped in parent mode (/tmp/kid_parent) and when the kid image is missing.
++	case "$ROLE" in
++		shutdown | reboot)
++			KID_SPLASH="/opt/muos/share/kid/$ROLE.png"
++			if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ] && [ -f "$KID_SPLASH" ]; then
++				[ "$EXEC_MODE" -eq 1 ] 2>/dev/null && exec "$SPLASH_BIN" -i "$KID_SPLASH" -w "$@"
++				"$SPLASH_BIN" -i "$KID_SPLASH" "$@"
++				return $?
++			fi
++			;;
++	esac
++
+ 	CURR_LANG="$(GET_VAR "config" "settings/general/language")"
+ 
+ 	for SRC in \

@@ -1,0 +1,32 @@
+--- a/opt/muos/script/var/audio.sh
++++ b/opt/muos/script/var/audio.sh
+@@ -94,6 +94,17 @@
+ }
+ 
+ GET_BOOT_AUDIO_VOLUME() {
++	# Kid mode (kid-mode install): start at 20% unless the device was muted (volume 0),
++	# in which case it stays muted. Parent mode (/tmp/kid_parent) uses the normal policy.
++	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
++		if [ "$(GET_SAVED_AUDIO_VOLUME)" -eq 0 ] 2>/dev/null; then
++			printf "0\n"
++		else
++			printf "20\n"
++		fi
++		return 0
++	fi
++
+ 	case "$(GET_VAR "config" "settings/advanced/volume")" in
+ 		1) printf "0\n" ;;
+ 		2) printf "35\n" ;;
+@@ -166,6 +177,11 @@
+ }
+ 
+ LOAD_SINK_VOLUME() {
++	# Kid mode (kid-mode install): the kid boot volume wins over the level remembered for
++	# this output, so the device never comes up louder than 20% (or unmuted).
++	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
++		return 1
++	fi
+ 	NAME=$1
+ 	[ -n "$NAME" ] || NAME=$(CURRENT_SINK_NAME)
+ 	NAME=$(OUTPUT_VOLUME_NAME "$NAME")

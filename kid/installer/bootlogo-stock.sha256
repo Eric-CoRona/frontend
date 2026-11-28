@@ -1,0 +1,7 @@
+5a0821bdb7720ed7e0b979e1cd33b776bdd0a03a7f44ce5ca3284b60ef30a3df  2606.0 image BOOT partition bootlogo.bmp (MustardOS default theme)
+c0c724acc8bb666b0800fcfd0ba72f9dd117e370dc6137c4cfaa67bee82617e8  2606.0 rootfs /opt/muos/share/bootlogo/720x480/bootlogo.bmp
+21e9a3fce0c0fad4be893a94700dc22d85869d27d611ef5247758d4fc4f0cbf7  MUOS/theme/Dracula/720x480/image/bootlogo.bmp (theme on card, 720x480)
+8958ff3e7a9b7aa883b99d7935dc51a5a8984e5d02abc7143f41ddd1ff3c2235  MUOS/theme/C64/720x480/image/bootlogo.bmp (theme on card, 720x480)
+0745eebd5a87cef85eed5454f618252f39da7999a212b14a9ade33e5c3e13fcd  MUOS/theme/GB Dark/720x480/image/bootlogo.bmp (theme on card, 720x480)
+367b560ffdfbf486e3756b8b66e2011cd5cefa5c4ec8a25bb93cb22707dd6ae3  MUOS/theme/mubiOS/720x480/image/bootlogo.bmp (theme on card, 720x480)
+cc39a125fdecc9e2e06ee83ed943e1f9de1d4f26250274824c4884092e9d532a  MUOS/theme/Orange/720x480/image/bootlogo.bmp (theme on card, 720x480)

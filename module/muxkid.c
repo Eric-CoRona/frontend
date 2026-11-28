@@ -217,6 +217,7 @@ static int wrap_index(const int i) {
     return ((i % game_count) + game_count) % game_count;
 }
 
+static void stack_tiles(void);
 static int tile_w[slot_count];
 static int tile_h[slot_count];
 
@@ -474,20 +475,21 @@ static void build_ui(void) {
     // No game name under the covers (the box art says it), so the middle cover fills the
     // space between the top buttons and the button hint. Games without a cover still show
     // their name inside the tile.
-    tile_w[slot_cur] = sw * 44 / 100;
-    tile_h[slot_cur] = sh * 66 / 100;
-    tile_w[slot_prev] = tile_w[slot_next] = sw * 20 / 100;
-    tile_h[slot_prev] = tile_h[slot_next] = sh * 30 / 100;
+    tile_w[slot_cur] = sw * 486 / 1000;
+    tile_h[slot_cur] = sh * 729 / 1000;
+    tile_w[slot_prev] = tile_w[slot_next] = sw * 217 / 1000;
+    tile_h[slot_prev] = tile_h[slot_next] = sh * 325 / 1000;
     tile_w[slot_far_prev] = tile_w[slot_far_next] = tile_w[slot_prev] * 2 / 3;
     tile_h[slot_far_prev] = tile_h[slot_far_next] = tile_h[slot_prev] * 2 / 3;
 
     const int y = sh * 25 / 1000;
     tile_y = y;
-    tile_x[slot_far_prev] = -sw * 51 / 100;
-    tile_x[slot_prev] = -sw * 33 / 100;
+    // Side covers tuck slightly behind the middle one, outer ones behind those.
+    tile_x[slot_far_prev] = -sw * 489 / 1000;
+    tile_x[slot_prev] = -sw * 35 / 100;
     tile_x[slot_cur] = 0;
-    tile_x[slot_next] = sw * 33 / 100;
-    tile_x[slot_far_next] = sw * 51 / 100;
+    tile_x[slot_next] = sw * 35 / 100;
+    tile_x[slot_far_next] = sw * 489 / 1000;
 
     for (int s = 0; s < slot_count; s++) {
         tile_game[s] = -1;
@@ -509,6 +511,7 @@ static void build_ui(void) {
         tgt_h[s] = tile_h[s];
         place_tile(s, tile_x[s], tile_w[s], tile_h[s]);
     }
+    stack_tiles();
 
     // The "2 / 5" counter is kept for the empty-state logic but not shown.
     lbl_count = make_label(ui_screen, 2, KID_COL_SEA);
@@ -821,6 +824,12 @@ static int chain_count;     // slides in a row while held
 
 static void do_move(int dir, int chained);
 
+// Middle on top, then the ones beside it, then the outer ones.
+static void stack_tiles(void) {
+    static const int order[] = {slot_far_prev, slot_far_next, slot_prev, slot_next, slot_cur};
+    for (size_t i = 0; i < A_SIZE(order); i++) lv_obj_move_foreground(tile[order[i]]);
+}
+
 static int dir_held(const int dir) {
     return mux_input_pressed(dir > 0 ? mux_input_dpad_right : mux_input_dpad_left) &&
            SDL_GetTicks() - press_ms >= KID_HOLD_MS;
@@ -950,9 +959,7 @@ static void do_move(const int dir, const int chained) {
     }
     refresh_focus();
 
-    // Middle on top, then the ones beside it, then the outer ones.
-    static const int order[] = {slot_far_prev, slot_far_next, slot_prev, slot_next, slot_cur};
-    for (size_t i = 0; i < A_SIZE(order); i++) lv_obj_move_foreground(tile[order[i]]);
+    stack_tiles();
     slide_start(chained);
 }
 

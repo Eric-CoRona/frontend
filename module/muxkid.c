@@ -47,8 +47,6 @@ static int slide_from_x[slot_count], slide_from_w[slot_count], slide_from_h[slot
 static int slide_from_opa[slot_count];
 static int slide_running;
 static int slide_var; // animation handle (address only)
-static lv_obj_t *lbl_name;
-static lv_obj_t *lbl_name_shadow;
 static lv_obj_t *lbl_hint;
 static lv_obj_t *lbl_count;
 static lv_obj_t *lbl_empty;
@@ -374,54 +372,16 @@ static void fill_tile(const int slot, const int index) {
 }
 
 
-// Game names get two lines. Big letters when the name fits in two lines,
-// a size smaller when it doesn't, and "..." only if it is still too long.
-static void set_name_text(const char *name) {
-    const lv_coord_t w = lv_obj_get_width(lbl_name);
-    int scale = 3;
-
-    for (; scale > 2; scale--) {
-        lv_point_t size;
-        lv_txt_get_size(&size, name, kid_font(scale), 0, scale * 2, w, LV_TEXT_FLAG_NONE);
-        if (size.y <= kid_font(scale)->line_height * 2 + scale * 2) break;
-    }
-
-    const lv_font_t *f = kid_font(scale);
-    const lv_coord_t two_lines = f->line_height * 2 + scale * 2;
-    lv_point_t size;
-    lv_txt_get_size(&size, name, f, 0, scale * 2, w, LV_TEXT_FLAG_NONE);
-    const lv_coord_t text_h = size.y < two_lines ? size.y : two_lines;
-
-    // Centre the name in the gap between the middle cover and the button hint.
-    const int sh = device.mux.height;
-    const int cover_bottom = sh / 2 + tile_y + tgt_h[slot_cur] / 2;
-    const int hint_top = sh - sh * 4 / 100 - kid_font(2)->line_height;
-    const int top = (cover_bottom + hint_top) / 2 - text_h / 2;
-
-    lv_obj_t *labels[2] = {lbl_name_shadow, lbl_name};
-    for (int i = 0; i < 2; i++) {
-        lv_obj_set_style_text_font(labels[i], f, MU_OBJ_MAIN_DEFAULT);
-        lv_obj_set_style_text_line_space(labels[i], scale * 2, MU_OBJ_MAIN_DEFAULT);
-        lv_obj_set_height(labels[i], text_h);
-        lv_obj_align(labels[i], LV_ALIGN_TOP_MID, i == 0 ? 2 : 0, top + (i == 0 ? 2 : 0));
-        lv_label_set_text(labels[i], name);
-    }
-}
-
 static void refresh_carousel(void) {
     if (game_count <= 0) {
         for (int s = 0; s < slot_count; s++)
             lv_obj_add_flag(tile[s], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(lbl_name, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(lbl_name_shadow, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(lbl_count, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(lbl_empty, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     for (int s = 0; s < slot_count; s++) fill_tile(s, wrap_index(current_game + s - slot_cur));
-
-    set_name_text(games[current_game].name);
 
     // Outside a slide, put each frame straight at its cover's shape.
     if (!slide_running) {
@@ -507,20 +467,23 @@ static void build_ui(void) {
     lv_obj_align(bat_icon, LV_ALIGN_TOP_LEFT, sw * 4 / 100, sh * 4 / 100 + 2);
     kid_battery_set(bat_icon, kid_battery_percent(), kid_battery_charging());
 
-    tile_w[slot_cur] = sw * 38 / 100;
-    tile_h[slot_cur] = sh * 53 / 100; // covers 20% bigger than the first layout
-    tile_w[slot_prev] = tile_w[slot_next] = sw * 22 / 100;
-    tile_h[slot_prev] = tile_h[slot_next] = sh * 36 / 100;
+    // No game name under the covers (the box art says it), so the middle cover fills the
+    // space between the top buttons and the button hint. Games without a cover still show
+    // their name inside the tile.
+    tile_w[slot_cur] = sw * 44 / 100;
+    tile_h[slot_cur] = sh * 66 / 100;
+    tile_w[slot_prev] = tile_w[slot_next] = sw * 20 / 100;
+    tile_h[slot_prev] = tile_h[slot_next] = sh * 30 / 100;
     tile_w[slot_far_prev] = tile_w[slot_far_next] = tile_w[slot_prev] * 2 / 3;
     tile_h[slot_far_prev] = tile_h[slot_far_next] = tile_h[slot_prev] * 2 / 3;
 
-    const int y = -sh * 7 / 100;
+    const int y = sh * 25 / 1000;
     tile_y = y;
-    tile_x[slot_far_prev] = -sw * 48 / 100;
-    tile_x[slot_prev] = -sw * 30 / 100;
+    tile_x[slot_far_prev] = -sw * 51 / 100;
+    tile_x[slot_prev] = -sw * 33 / 100;
     tile_x[slot_cur] = 0;
-    tile_x[slot_next] = sw * 30 / 100;
-    tile_x[slot_far_next] = sw * 48 / 100;
+    tile_x[slot_next] = sw * 33 / 100;
+    tile_x[slot_far_next] = sw * 51 / 100;
 
     for (int s = 0; s < slot_count; s++) {
         tile_game[s] = -1;
@@ -542,18 +505,6 @@ static void build_ui(void) {
         tgt_h[s] = tile_h[s];
         place_tile(s, tile_x[s], tile_w[s], tile_h[s]);
     }
-
-    // Game name under the middle tile: up to two lines, with a dark drop shadow behind it.
-    const int name_y = sh / 2 + y + tile_h[slot_cur] / 2 + sh * 3 / 100;
-    lbl_name_shadow = make_label(ui_screen, 3, KID_COL_SHADOW);
-    lv_obj_set_width(lbl_name_shadow, sw - sw * 8 / 100);
-    lv_label_set_long_mode(lbl_name_shadow, LV_LABEL_LONG_DOT);
-    lv_obj_align(lbl_name_shadow, LV_ALIGN_TOP_MID, 2, name_y + 2);
-
-    lbl_name = make_label(ui_screen, 3, KID_COL_WHITE);
-    lv_obj_set_width(lbl_name, sw - sw * 8 / 100);
-    lv_label_set_long_mode(lbl_name, LV_LABEL_LONG_DOT);
-    lv_obj_align(lbl_name, LV_ALIGN_TOP_MID, 0, name_y);
 
     // The "2 / 5" counter is kept for the empty-state logic but not shown.
     lbl_count = make_label(ui_screen, 2, KID_COL_SEA);
@@ -748,8 +699,6 @@ static void rescan_task(lv_timer_t *timer) {
     scan_games();
     if (game_count > 0) {
         lv_obj_add_flag(lbl_empty, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(lbl_name, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(lbl_name_shadow, LV_OBJ_FLAG_HIDDEN);
         refresh_carousel();
         refresh_focus();
         lv_timer_del(timer);

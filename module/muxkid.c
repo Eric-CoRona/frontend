@@ -41,7 +41,10 @@ static lv_obj_t *tile_lbl[slot_count];
 static int tile_game[slot_count]; // game loaded into each tile object (-1 = none), so a slide reuses it
 
 #define KID_SLIDE_MS 170
-#define KID_MOVE_MIN_MS 250 // fastest scroll when holding: 4 games a second
+#define KID_HOLD_MS       300 // Left/Right held this long scrolls continuously
+#define KID_CHAIN_MS      130 // slide time while scrolling continuously...
+#define KID_CHAIN_FAST_MS 110 // ...and after KID_CHAIN_SPEEDUP slides in a row
+#define KID_CHAIN_SPEEDUP 5
 static int tile_y;
 static int tile_x[slot_count];
 static int slide_from_x[slot_count], slide_from_w[slot_count], slide_from_h[slot_count];
@@ -808,21 +811,55 @@ static void slide_step(void *var, const int32_t v) {
     }
 }
 
+// Scrolling: a tap glides one cover (KID_SLIDE_MS, easing out). Holding Left/Right chains
+// shorter, even-speed slides back to back, so the covers never stop between steps and
+// never get ahead of the slide. A tap during a slide is queued and runs right after it.
+static int move_dir;        // direction of the last move
+static int pending_dir;     // tapped during a slide: run next
+static uint32_t press_ms;   // when Left/Right went down
+static int chain_count;     // slides in a row while held
+
+static void do_move(int dir, int chained);
+
+static int dir_held(const int dir) {
+    return mux_input_pressed(dir > 0 ? mux_input_dpad_right : mux_input_dpad_left) &&
+           SDL_GetTicks() - press_ms >= KID_HOLD_MS;
+}
+
 static void slide_done(lv_anim_t *a) {
     LV_UNUSED(a);
     slide_running = 0;
     perf_slide_end(1);
+
+    if (pending_dir) {
+        const int dir = pending_dir;
+        pending_dir = 0;
+        do_move(dir, 0);
+        return;
+    }
+    if (move_dir && dir_held(move_dir) && !power_focus && !confirm_open && !msg_open) {
+        do_move(move_dir, 1);
+        return;
+    }
+    chain_count = 0;
     zoom_fix_arm();
 }
 
-static void slide_start(void) {
+static void slide_start(const int chained) {
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, &slide_var);
     lv_anim_set_exec_cb(&a, slide_step);
     lv_anim_set_values(&a, 0, 256);
-    lv_anim_set_time(&a, KID_SLIDE_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    if (chained) {
+        chain_count++;
+        lv_anim_set_time(&a, chain_count > KID_CHAIN_SPEEDUP ? KID_CHAIN_FAST_MS : KID_CHAIN_MS);
+        lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    } else {
+        chain_count = 0;
+        lv_anim_set_time(&a, KID_SLIDE_MS);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    }
     lv_anim_set_ready_cb(&a, slide_done);
     slide_running = 1;
     slide_step(NULL, 0);
@@ -840,6 +877,10 @@ static void slide_finish(void) {
 }
 
 static void move(const int dir) {
+    do_move(dir, 0);
+}
+
+static void do_move(const int dir, const int chained) {
     if (msg_open) return;
     if (confirm_open) {
         if ((dir > 0) != confirm_yes) {
@@ -851,13 +892,7 @@ static void move(const int dir) {
     }
     if (power_focus || game_count <= 1) return;
 
-    // Holding Left/Right repeats quickly; never start a slide before the last one has ended,
-    // so held scrolling runs at a steady pace and each cover lands in place.
-    static uint32_t last_move_ms;
-    const uint32_t now = SDL_GetTicks();
-    if (slide_running || now - last_move_ms < KID_MOVE_MIN_MS) return;
-    last_move_ms = now;
-
+    move_dir = dir;
     play_sound(snd_navigate);
 
     if (game_count < 3) {
@@ -918,15 +953,42 @@ static void move(const int dir) {
     // Middle on top, then the ones beside it, then the outer ones.
     static const int order[] = {slot_far_prev, slot_far_next, slot_prev, slot_next, slot_cur};
     for (size_t i = 0; i < A_SIZE(order); i++) lv_obj_move_foreground(tile[order[i]]);
-    slide_start();
+    slide_start(chained);
+}
+
+// A press: start a slide now, or queue it right after the one running.
+static void press_dir(const int dir) {
+    press_ms = SDL_GetTicks();
+    if (slide_running && !confirm_open && !msg_open && !power_focus) {
+        pending_dir = dir;
+        return;
+    }
+    move(dir);
+}
+
+// Key repeat while held: only needed to start scrolling again after a pause; while a slide
+// runs, slide_done keeps the chain going as long as the button is down.
+static void hold_dir(const int dir) {
+    if (slide_running) return;
+    if (confirm_open || msg_open || power_focus) return;
+    if (SDL_GetTicks() - press_ms < KID_HOLD_MS) return;
+    do_move(dir, 1);
 }
 
 static void handle_left(void) {
-    move(-1);
+    press_dir(-1);
 }
 
 static void handle_right(void) {
-    move(+1);
+    press_dir(+1);
+}
+
+static void handle_left_hold(void) {
+    hold_dir(-1);
+}
+
+static void handle_right_hold(void) {
+    hold_dir(+1);
 }
 
 static void handle_a(void) {
@@ -1066,8 +1128,8 @@ int muxkid_main(void) {
             {
                 [mux_input_l2] = handle_l2,
                 [mux_input_r2] = handle_r2,
-                [mux_input_dpad_left] = handle_left,
-                [mux_input_dpad_right] = handle_right,
+                [mux_input_dpad_left] = handle_left_hold,
+                [mux_input_dpad_right] = handle_right_hold,
             },
     };
 
@@ -1092,6 +1154,9 @@ int muxkid_main(void) {
     perf_write();
     lv_anim_del(&slide_var, NULL);
     slide_running = 0;
+    pending_dir = 0;
+    move_dir = 0;
+    chain_count = 0;
 
     free(games);
     games = NULL;

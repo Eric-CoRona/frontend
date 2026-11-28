@@ -16,6 +16,7 @@
 #include <common/platform/display.h>
 #include <common/display/anim.h>
 #include <common/display/language.h>
+#include <common/config/kidmode.h>
 
 #define INPUT_COOLDOWN 256
 
@@ -1748,6 +1749,7 @@ void mux_input_task(const mux_input_options *opts) {
     fade_in_screen();
 
     SDL_Event ev;
+    uint32_t frame_start = 0;
     while (!stop_flag) {
         const uint32_t retry_interval_slow_ms = 5000U;
         const int retry_fast_count = 5;
@@ -1765,7 +1767,18 @@ void mux_input_task(const mux_input_options *opts) {
         }
 
         if (anim_is_active() && timeout > IDLE_MS) timeout = IDLE_MS;
+
+        // Kid mode: while an LVGL animation runs (the carousel slide), wait only for what is
+        // left of the ~16 ms frame instead of a full 16 ms after the drawing, so slides hold
+        // 60 fps. Outside animations nothing changes.
+        if (kid_mode_active() && lv_anim_count_running() > 0) {
+            const int spent = (int) (now - frame_start);
+            const int left = spent >= IDLE_MS ? 0 : IDLE_MS - spent;
+            if (timeout > left) timeout = left;
+        }
+
         if (!SDL_WaitEventTimeout(&ev, timeout)) ev.type = SDL_USEREVENT;
+        frame_start = (uint32_t) mux_tick();
 
         const uint64_t loop_start = fe_perf_begin();
         const uint64_t input_start = fe_perf_begin();

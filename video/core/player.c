@@ -3185,14 +3185,25 @@ static void handle_configured_hotkey(const mux_input_type input, const mux_input
         step_track(1);
 }
 
-// ---- Kid mode: few buttons, one simple pause box ------------------------------------------
+// ---- Kid mode: a TV-remote set of buttons and one simple pause box --------------------------
 //
-// A, B or Menu pause and open the box (Keep watching / Go back). Left/Right skip 10 seconds.
+// A pauses and plays (a pause sign shows in the corner). B or Menu opens the pause box: Keep
+// watching / Start over / Go back. A tap on Left/Right skips 10 seconds; holding winds at 2x,
+// then 4x after a second (rewind steps back in jumps: the decoder can't play backwards).
 // L2/R2 change brightness like everywhere else in kid mode. Every other button does nothing.
-// While a show plays the device never sleeps; once paused, the usual idle sleep applies again.
+// The device doesn't sleep while a show plays; once paused, the usual idle sleep applies.
+
+#define KID_WIND_START_MS 400  // held this long: a tap becomes winding
+#define KID_WIND_FAST_MS  1400 // held this long: 4x
+#define KID_REWIND_STEP_MS 250 // rewind jumps back this often
 
 static int kid_box_open;
 static int kid_box_row;
+static int kid_dir;            // Left/Right held: -1 / +1, else 0
+static uint32_t kid_dir_ms;    // when it went down
+static int kid_wind;           // winding speed now (2 or 4, negative = rewind), 0 = not winding
+static int kid_wind_was_playing;
+static lv_timer_t *kid_rewind_timer;
 
 static void kid_idle_inhibit(const int on) {
     if (on) {
@@ -3204,39 +3215,102 @@ static void kid_idle_inhibit(const int on) {
     }
 }
 
+static int kid_playing(void) {
+    return !SDL_AtomicGet(&player.paused);
+}
+
+static void kid_pause_now(void) {
+    if (!kid_playing()) return;
+    player.clock_origin = playback_clock();
+    SDL_AtomicSet(&player.paused, 1);
+    set_present_timer_idle(1);
+    kid_idle_inhibit(0);
+}
+
+static void kid_play_now(void) {
+    if (kid_playing()) return;
+    resume_playback();
+    kid_idle_inhibit(1);
+}
+
+static void kid_rewind_step(lv_timer_t *timer) {
+    LV_UNUSED(timer);
+    if (kid_wind >= 0) return;
+    // -2x / -4x: move back that many seconds for every second held.
+    const double back = (double) -kid_wind * KID_REWIND_STEP_MS / 1000.0;
+    const double base = player.seek_deferred ? player.seek_deferred_target : player.position;
+    request_seek_to(base - back);
+}
+
+static void kid_wind_stop(void) {
+    if (!kid_wind) return;
+    if (kid_wind > 0) {
+        set_speed_target(1.0);
+    } else {
+        if (kid_rewind_timer) lv_timer_pause(kid_rewind_timer);
+        if (kid_wind_was_playing) kid_play_now();
+    }
+    kid_wind = 0;
+    video_playback_ui_kid_badge(kid_playing() ? 0 : 1);
+}
+
+static void kid_wind_set(const int speed) {
+    if (speed == kid_wind) return;
+    if (speed > 0) {
+        if (!kid_playing()) kid_play_now();
+        set_speed_target((double) speed);
+    } else {
+        if (kid_wind >= 0) kid_wind_was_playing = kid_playing();
+        kid_pause_now();
+        if (!kid_rewind_timer) kid_rewind_timer = lv_timer_create(kid_rewind_step, KID_REWIND_STEP_MS, NULL);
+        lv_timer_resume(kid_rewind_timer);
+    }
+    kid_wind = speed;
+    video_playback_ui_kid_badge(speed);
+}
+
 static void kid_box_draw(void) {
     video_playback_ui_kid_show(kid_box_row, player.position, player.duration);
 }
 
 static void kid_box_show(void) {
     if (kid_box_open || player.quit_deadline) return;
-    if (!SDL_AtomicGet(&player.paused)) {
-        player.clock_origin = playback_clock();
-        SDL_AtomicSet(&player.paused, 1);
-        set_present_timer_idle(1);
-    }
+    kid_wind_stop();
+    kid_dir = 0;
+    kid_pause_now();
     kid_box_open = 1;
     kid_box_row = 0;
-    kid_idle_inhibit(0);
     play_sound(snd_info_open);
+    video_playback_ui_kid_badge(0);
     kid_box_draw();
 }
 
-static void kid_box_close(void) {
+static void kid_box_close(const int play) {
     kid_box_open = 0;
     video_playback_ui_kid_hide();
-    kid_idle_inhibit(1);
-    resume_playback();
+    if (play) kid_play_now();
 }
 
 static void kid_handle_a(void) {
     if (!kid_box_open) {
-        kid_box_show();
+        kid_wind_stop();
+        play_sound(snd_confirm);
+        if (kid_playing()) {
+            kid_pause_now();
+            video_playback_ui_kid_badge(1);
+        } else {
+            kid_play_now();
+            video_playback_ui_kid_badge(0);
+        }
         return;
     }
     play_sound(snd_confirm);
     if (kid_box_row == 0) {
-        kid_box_close();
+        kid_box_close(1);
+    } else if (kid_box_row == 1) {
+        kid_box_close(0);
+        request_seek_to(0.0);
+        kid_play_now();
     } else {
         kid_box_open = 0;
         quit_playback();
@@ -3249,22 +3323,69 @@ static void kid_handle_back(void) {
         return;
     }
     play_sound(snd_back);
-    kid_box_close();
+    kid_box_close(1);
 }
 
-static void kid_handle_row(void) {
+static void kid_handle_up(void) {
     if (!kid_box_open) return;
     play_sound(snd_navigate);
-    kid_box_row = !kid_box_row;
+    kid_box_row = (kid_box_row + 2) % 3;
     kid_box_draw();
 }
 
+static void kid_handle_down(void) {
+    if (!kid_box_open) return;
+    play_sound(snd_navigate);
+    kid_box_row = (kid_box_row + 1) % 3;
+    kid_box_draw();
+}
+
+static void kid_dir_press(const int dir) {
+    if (kid_box_open) return;
+    kid_wind_stop();
+    kid_dir = dir;
+    kid_dir_ms = SDL_GetTicks();
+}
+
+static void kid_dir_hold(const int dir) {
+    if (kid_box_open || kid_dir != dir) return;
+    const uint32_t held = SDL_GetTicks() - kid_dir_ms;
+    if (held < KID_WIND_START_MS) return;
+    kid_wind_set(dir * (held >= KID_WIND_FAST_MS ? 4 : 2));
+}
+
+static void kid_dir_release(const int dir) {
+    if (kid_dir != dir) return;
+    kid_dir = 0;
+    if (kid_wind) {
+        kid_wind_stop();
+        return;
+    }
+    if (!kid_box_open) request_seek(dir * 10.0);
+}
+
 static void kid_handle_left(void) {
-    if (!kid_box_open) request_seek(-10.0);
+    kid_dir_press(-1);
 }
 
 static void kid_handle_right(void) {
-    if (!kid_box_open) request_seek(10.0);
+    kid_dir_press(+1);
+}
+
+static void kid_hold_left(void) {
+    kid_dir_hold(-1);
+}
+
+static void kid_hold_right(void) {
+    kid_dir_hold(+1);
+}
+
+static void kid_release_left(void) {
+    kid_dir_release(-1);
+}
+
+static void kid_release_right(void) {
+    kid_dir_release(+1);
 }
 
 static void kid_handle_l2(void) {
@@ -3880,21 +4001,37 @@ int video_player_run(const char *uri, const char *title, const video_player_opti
                     [mux_input_a] = kid_handle_a,
                     [mux_input_b] = kid_handle_back,
                     [mux_input_menu] = kid_handle_back,
-                    [mux_input_dpad_up] = kid_handle_row,
-                    [mux_input_dpad_down] = kid_handle_row,
+                    [mux_input_dpad_up] = kid_handle_up,
+                    [mux_input_dpad_down] = kid_handle_down,
                     [mux_input_dpad_left] = kid_handle_left,
                     [mux_input_dpad_right] = kid_handle_right,
                     [mux_input_l2] = kid_handle_l2,
                     [mux_input_r2] = kid_handle_r2,
                 },
+            .hold_handler =
+                {
+                    [mux_input_dpad_left] = kid_hold_left,
+                    [mux_input_dpad_right] = kid_hold_right,
+                },
+            .release_handler =
+                {
+                    [mux_input_dpad_left] = kid_release_left,
+                    [mux_input_dpad_right] = kid_release_right,
+                },
         };
         const int kid = kid_child_active() && !options->live;
         kid_box_open = 0;
+        kid_dir = kid_wind = 0;
         if (kid) kid_idle_inhibit(1);
         mux_input_options *active_input = kid ? &kid_options : &input_options;
         init_input(active_input, 1);
         mux_input_task(active_input);
         if (kid) kid_idle_inhibit(0);
+        if (kid_rewind_timer) {
+            lv_timer_del(kid_rewind_timer);
+            kid_rewind_timer = NULL;
+        }
+        kid_wind = 0;
 
         const int complete = player.duration > 0.0 && player.position >= player.duration * 0.95;
         save_history(complete, 1);

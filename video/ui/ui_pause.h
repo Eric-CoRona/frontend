@@ -19,9 +19,11 @@ int video_playback_ui_init(
     size_t playlist_count, size_t playlist_index, int playlist_channels
 );
 void video_playback_ui_shutdown(void);
-// Kid mode pause box: selected row (0 Keep watching, 1 Go back) and how far in the video is.
+// Kid mode pause box: selected row (0 Keep watching, 1 Start over, 2 Go back) and progress.
 void video_playback_ui_kid_show(int selected, double position, double duration);
 void video_playback_ui_kid_hide(void);
+// Kid mode corner badge: 0 none, 1 paused, 2/4 fast-forward speed, -2/-4 rewind speed.
+void video_playback_ui_kid_badge(int mode);
 int video_playback_ui_menu_active(void);
 int video_playback_ui_confirmable(void);
 int video_playback_ui_y_actionable(void);

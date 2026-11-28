@@ -536,7 +536,10 @@ static void apply_visibility(void) {
 // ---- Kid mode: a simple pause box (Keep watching / Go back) with a progress bar -------------
 
 static lv_obj_t *kid_panel;
-static lv_obj_t *kid_rows[2];
+static lv_obj_t *kid_rows[3];
+static lv_obj_t *kid_badge;
+static lv_obj_t *kid_badge_lbl;
+static lv_obj_t *kid_badge_icon;
 static lv_obj_t *kid_bar_fill;
 static int kid_bar_w;
 
@@ -550,7 +553,7 @@ static lv_obj_t *kid_label(lv_obj_t *parent, const int scale, const uint32_t col
 
 static void kid_build(void) {
     const int sw = device.mux.width, sh = device.mux.height;
-    const int w = sw * 62 / 100, h = sh * 60 / 100;
+    const int w = sw * 62 / 100, h = sh * 70 / 100;
 
     kid_panel = lv_obj_create(ui_screen);
     lv_obj_remove_style_all(kid_panel);
@@ -568,13 +571,11 @@ static void kid_build(void) {
 
     lv_obj_t *title = kid_label(kid_panel, 4, KID_COL_GREEN);
     lv_label_set_text(title, "PAUSED");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, h * 12 / 100);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, h * 10 / 100);
 
-    static const char *names[2] = {"KEEP WATCHING", "GO BACK"};
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         kid_rows[i] = kid_label(kid_panel, 3, KID_COL_BLUE);
-        lv_label_set_text(kid_rows[i], names[i]);
-        lv_obj_align(kid_rows[i], LV_ALIGN_TOP_MID, 0, h * 36 / 100 + i * 50);
+        lv_obj_align(kid_rows[i], LV_ALIGN_TOP_MID, 0, h * 30 / 100 + i * 46);
     }
 
     kid_bar_w = w - 80;
@@ -598,9 +599,9 @@ static void kid_build(void) {
 void video_playback_ui_kid_show(const int selected, const double position, const double duration) {
     if (!kid_panel) kid_build();
 
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         const int on = i == selected;
-        static const char *names[2] = {"KEEP WATCHING", "GO BACK"};
+        static const char *names[3] = {"KEEP WATCHING", "START OVER", "GO BACK"};
         char text[32];
         snprintf(text, sizeof(text), "%s%s", on ? "> " : "  ", names[i]);
         lv_label_set_text(kid_rows[i], text);
@@ -619,6 +620,78 @@ void video_playback_ui_kid_show(const int selected, const double position, const
     lv_obj_clear_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(kid_panel);
     display_set_ui_hidden(0);
+    lv_obj_invalidate(ui_screen);
+    lv_refr_now(NULL);
+    display_composite_frame();
+}
+
+// Small corner badge while playing: pause sign, or arrows and "2X"/"4X" while winding.
+static void kid_badge_build(void) {
+    const int sw = device.mux.width, sh = device.mux.height;
+    kid_badge = lv_obj_create(ui_screen);
+    lv_obj_remove_style_all(kid_badge);
+    lv_obj_clear_flag(kid_badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(kid_badge, LV_SIZE_CONTENT, 46);
+    lv_obj_set_style_pad_hor(kid_badge, 14, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_color(kid_badge, lv_color_hex(KID_COL_PANEL), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(kid_badge, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_border_color(kid_badge, lv_color_hex(KID_COL_GREEN), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_border_width(kid_badge, 4, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_color(kid_badge, lv_color_hex(KID_COL_SHADOW), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_ofs_x(kid_badge, 4, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_ofs_y(kid_badge, 4, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_shadow_opa(kid_badge, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_flex_flow(kid_badge, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(kid_badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(kid_badge, 10, MU_OBJ_MAIN_DEFAULT);
+    lv_obj_align(kid_badge, LV_ALIGN_TOP_RIGHT, -sw * 4 / 100, sh * 4 / 100);
+
+    kid_badge_icon = lv_obj_create(kid_badge);
+    lv_obj_remove_style_all(kid_badge_icon);
+    lv_obj_clear_flag(kid_badge_icon, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(kid_badge_icon, 28, 20);
+
+    kid_badge_lbl = kid_label(kid_badge, 3, KID_COL_WHITE);
+    lv_obj_add_flag(kid_badge, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void kid_badge_rect(const int x, const int y, const int w, const int h) {
+    lv_obj_t *r = lv_obj_create(kid_badge_icon);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_pos(r, x, y);
+    lv_obj_set_size(r, w, h);
+    lv_obj_set_style_bg_color(r, lv_color_hex(KID_COL_GREEN), MU_OBJ_MAIN_DEFAULT);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, MU_OBJ_MAIN_DEFAULT);
+}
+
+void video_playback_ui_kid_badge(const int mode) {
+    if (!kid_badge) kid_badge_build();
+    lv_obj_clean(kid_badge_icon);
+
+    if (mode == 0) {
+        lv_obj_add_flag(kid_badge, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        if (mode == 1) { // pause sign
+            lv_obj_set_width(kid_badge_icon, 22);
+            kid_badge_rect(2, 0, 7, 20);
+            kid_badge_rect(13, 0, 7, 20);
+            lv_obj_add_flag(kid_badge_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else { // two stepped triangles, pointing the way the video winds
+            lv_obj_set_width(kid_badge_icon, 28);
+            const int fwd = mode > 0;
+            static const int len[5] = {4, 8, 12, 8, 4};
+            for (int t = 0; t < 2; t++)
+                for (int r = 0; r < 5; r++)
+                    kid_badge_rect(fwd ? t * 14 : t * 14 + 12 - len[r], 2 + r * 3, len[r], 3);
+            lv_label_set_text(kid_badge_lbl, (mode == 4 || mode == -4) ? "4X" : "2X");
+            lv_obj_clear_flag(kid_badge_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_clear_flag(kid_badge, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(kid_badge);
+        lv_obj_add_flag(status_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(mode_panel, LV_OBJ_FLAG_HIDDEN);
+        display_set_ui_hidden(0);
+    }
     lv_obj_invalidate(ui_screen);
     lv_refr_now(NULL);
     display_composite_frame();
@@ -1891,6 +1964,7 @@ int video_playback_ui_init(
     playback_paused = 0;
     settings_parent_row = -1;
     kid_panel = NULL; // the screen is rebuilt: its objects are gone
+    kid_badge = NULL;
     menu_peeking = 0;
     menu_combo_consumed = 0;
     menu_pressed_at = 0;

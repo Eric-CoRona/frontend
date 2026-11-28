@@ -41,6 +41,7 @@ static lv_obj_t *tile_lbl[slot_count];
 static int tile_game[slot_count]; // game loaded into each tile object (-1 = none), so a slide reuses it
 
 #define KID_SLIDE_MS 170
+#define KID_MOVE_MIN_MS 250 // fastest scroll when holding: 4 games a second
 static int tile_y;
 static int tile_x[slot_count];
 static int slide_from_x[slot_count], slide_from_w[slot_count], slide_from_h[slot_count];
@@ -744,9 +745,15 @@ static void handle_r2(void) {
 #define KID_PERF_FILE   "/opt/muos/config/kid_slide_perf"
 #define KID_PERF_SLIDES 30
 
+typedef struct {
+    int frames, slow, worst;
+    uint32_t total_ms;
+} perf_sum;
+
 static struct {
-    int slides, frames, slow, worst;
-    uint32_t total_ms, last_ms;
+    int slides;
+    perf_sum all, cur; // finished slides, and the slide running now
+    uint32_t last_ms;
     int written;
 } perf;
 
@@ -755,29 +762,36 @@ static void perf_frame(void) {
     const uint32_t now = SDL_GetTicks();
     if (perf.last_ms) {
         const int gap = (int) (now - perf.last_ms);
-        perf.frames++;
-        perf.total_ms += (uint32_t) gap;
-        if (gap > perf.worst) perf.worst = gap;
-        if (gap > 20) perf.slow++;
+        perf.cur.frames++;
+        perf.cur.total_ms += (uint32_t) gap;
+        if (gap > perf.cur.worst) perf.cur.worst = gap;
+        if (gap > 20) perf.cur.slow++;
     }
     perf.last_ms = now;
 }
 
 static void perf_write(void) {
-    if (perf.written || perf.frames == 0) return;
+    if (perf.written || perf.all.frames == 0) return;
     perf.written = 1;
     FILE *f = fopen(KID_PERF_FILE, "w");
     if (!f) return;
     fprintf(
-        f, "slides=%d frames=%d avg_ms=%.1f worst_ms=%d frames_over_20ms=%d\n", perf.slides, perf.frames,
-        (double) perf.total_ms / perf.frames, perf.worst, perf.slow
+        f, "slides=%d frames=%d avg_ms=%.1f worst_ms=%d frames_over_20ms=%d\n", perf.slides, perf.all.frames,
+        (double) perf.all.total_ms / perf.all.frames, perf.all.worst, perf.all.slow
     );
     fclose(f);
 }
 
-static void perf_slide_end(void) {
+// Only slides that ran to the end count; one cut short by a new press is dropped.
+static void perf_slide_end(const int completed) {
+    const perf_sum c = perf.cur;
+    perf.cur = (perf_sum) {0};
     perf.last_ms = 0;
-    if (perf.written) return;
+    if (perf.written || !completed) return;
+    perf.all.frames += c.frames;
+    perf.all.total_ms += c.total_ms;
+    perf.all.slow += c.slow;
+    if (c.worst > perf.all.worst) perf.all.worst = c.worst;
     if (++perf.slides >= KID_PERF_SLIDES) perf_write();
 }
 
@@ -797,7 +811,7 @@ static void slide_step(void *var, const int32_t v) {
 static void slide_done(lv_anim_t *a) {
     LV_UNUSED(a);
     slide_running = 0;
-    perf_slide_end();
+    perf_slide_end(1);
     zoom_fix_arm();
 }
 
@@ -821,7 +835,7 @@ static void slide_finish(void) {
     lv_anim_del(&slide_var, NULL);
     slide_step(NULL, 256);
     slide_running = 0;
-    perf_slide_end();
+    perf_slide_end(0);
     zoom_fix_arm();
 }
 
@@ -836,6 +850,14 @@ static void move(const int dir) {
         return;
     }
     if (power_focus || game_count <= 1) return;
+
+    // Holding Left/Right repeats quickly; never start a slide before the last one has ended,
+    // so held scrolling runs at a steady pace and each cover lands in place.
+    static uint32_t last_move_ms;
+    const uint32_t now = SDL_GetTicks();
+    if (slide_running || now - last_move_ms < KID_MOVE_MIN_MS) return;
+    last_move_ms = now;
+
     play_sound(snd_navigate);
 
     if (game_count < 3) {

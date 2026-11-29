@@ -8,6 +8,7 @@
 // show opens a third carousel of its episodes. B goes back one level.
 
 #include "muxshare.h"
+#include <ctype.h>
 #include <common/config/kidmode.h>
 #include <common/ui/kidfont.h>
 
@@ -946,18 +947,37 @@ static void show_confirm(const int show) {
 
 // ---- Shows: levels, episode list --------------------------------------------------------
 
-// "Bluey - S01E03 - Hotel" in the Bluey folder reads "S01E03 - Hotel".
+static const char *skip_seps(const char *p) {
+    while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
+        p++;
+    return p;
+}
+
+// The list shows its own number, so the name drops the show name and the episode code:
+// "Bluey - S01E03 - Hotel" in the Bluey folder reads "Hotel". With no title left, the
+// code stays ("S01E03").
 static const char *episode_label(const kid_game *g) {
     const char *show = get_file_name(show_open);
     const size_t n = strlen(show);
     const char *name = g->name;
-    if (n && strncasecmp(name, show, n) == 0 && name[n]) {
-        const char *p = name + n;
-        while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
+    if (n && strncasecmp(name, show, n) == 0 && name[n]) name = skip_seps(name + n);
+
+    const char *p = name;
+    if ((p[0] == 'S' || p[0] == 's') && isdigit((unsigned char) p[1])) {
+        p++;
+        while (isdigit((unsigned char) *p))
             p++;
-        if (*p) return p;
+        if (*p == 'E' || *p == 'e') {
+            p++;
+            if (isdigit((unsigned char) *p)) {
+                while (isdigit((unsigned char) *p))
+                    p++;
+                const char *title = skip_seps(p);
+                if (*title) return title;
+            }
+        }
     }
-    return name;
+    return *name ? name : g->name;
 }
 
 static void refresh_episodes(void) {

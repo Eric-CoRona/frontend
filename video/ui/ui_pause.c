@@ -513,7 +513,14 @@ static void apply_gameplay_header(void) {
     lv_obj_clear_flag(ui_pnl_header, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Kid pause box and play/pause/wind badge (defined below): while shown they keep the UI layer up,
+// or the next visibility update would hide them again.
+static lv_obj_t *kid_panel;
+static lv_obj_t *kid_badge;
+
 static int transient_visible(void) {
+    if (kid_panel && !lv_obj_has_flag(kid_panel, LV_OBJ_FLAG_HIDDEN)) return 1;
+    if (kid_badge && !lv_obj_has_flag(kid_badge, LV_OBJ_FLAG_HIDDEN)) return 1;
     if (mode_panel && !lv_obj_has_flag(mode_panel, LV_OBJ_FLAG_HIDDEN)) return 1;
     if (status_panel && !lv_obj_has_flag(status_panel, LV_OBJ_FLAG_HIDDEN)) return 1;
     if (timeline_panel && !lv_obj_has_flag(timeline_panel, LV_OBJ_FLAG_HIDDEN)) return 1;
@@ -670,6 +677,7 @@ void video_playback_ui_kid_badge(const int mode) {
 
     if (mode == 0) {
         lv_obj_add_flag(kid_badge, LV_OBJ_FLAG_HIDDEN);
+        apply_visibility();
     } else {
         if (mode == 1) { // pause sign
             lv_obj_set_width(kid_badge_icon, 22);
@@ -700,6 +708,7 @@ void video_playback_ui_kid_badge(const int mode) {
 void video_playback_ui_kid_hide(void) {
     if (kid_panel) lv_obj_add_flag(kid_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(dim_overlay, LV_OBJ_FLAG_HIDDEN);
+    apply_visibility();
     lv_obj_invalidate(ui_screen);
     lv_refr_now(NULL);
     display_composite_frame();

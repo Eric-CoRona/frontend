@@ -5,6 +5,7 @@
 #include <time.h>
 #include <lvgl/lvgl.h>
 #include <lvgl/src/draw/sdl/lv_draw_sdl.h>
+#include <common/config/kidmode.h>
 #include <common/platform/display.h>
 #include <common/runtime/init.h>
 #include <common/runtime/perf.h>
@@ -142,7 +143,7 @@ static void mux_idle_poll(lv_timer_t *timer) {
     if (idle < 0 || idle == last_idle) return;
 
     // Screensaver is disabled so we'll just pause the frontend
-    if (!config.settings.power.saver_type) {
+    if (!config.settings.power.saver_type && !kid_child_active()) {
         lv_timer_t *display_timer = mux_get_refresh_timer();
 
         if (idle) {

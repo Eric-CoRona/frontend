@@ -286,7 +286,7 @@ enum {
     saver_type_moss = 19,
 };
 
-// Kid mode always uses the bouncing octagon (the DVD saver's motion); the parent's own choice is left alone.
+// Kid mode always uses the stock DVD bounce, with the kid badge (TC / LC) instead of the muOS logo.
 static int kid_saver_type(const int type) {
     return kid_child_active() ? saver_type_dvd : type;
 }
@@ -578,9 +578,10 @@ static void reload_saver(void) {
                     snprintf(saver_image, sizeof(saver_image), OPT_SHARE_PATH "media/logo.png");
             }
 
-            init_ok = kid_child_active()
-                          ? dvd_init_kid_octagon(monitor.renderer, device.screen.width, device.screen.height)
-                          : dvd_init(monitor.renderer, saver_image, device.screen.width, device.screen.height);
+            if (kid_child_active() && file_exist(KID_SAVER_IMAGE))
+                snprintf(saver_image, sizeof(saver_image), "%s", KID_SAVER_IMAGE);
+
+            init_ok = dvd_init(monitor.renderer, saver_image, device.screen.width, device.screen.height);
         } else if (type == saver_type_slideshow) {
             char slide_dirs[4][MAX_BUFFER_SIZE];
             const char *slide_dir_ptrs[4];

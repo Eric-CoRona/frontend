@@ -43,6 +43,9 @@
 // Kid picker in charge (kid mode on and the parent combo not used since boot).
 int kid_child_active(void);
 
+// Kid screensaver badge: the stock muOS logo with the kid's initials (staged per device).
+#define KID_SAVER_IMAGE "/opt/muos/share/kid/screensaver.png"
+
 // Kid brightness moves along an even ladder (10, 26, 42 ... 250, then 255) so every press is the
 // same size, instead of bright.sh's U/D which creep by 1 near the bottom. Returns the next level
 // from `current` in direction dir (+1 brighter, -1 dimmer), or -1 when already at the end.

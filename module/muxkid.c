@@ -1036,11 +1036,12 @@ static void update_hint(void) {
     const kid_game *g = game_count > 0 ? &games[current_game] : NULL;
     const char *hint;
 
+    // Inside Shows the top-right "B BACK" button already says how to go back.
     if (level == KID_LEVEL_EPISODES) {
-        hint = "#78E650 ^ v#  PICK    #78E650 A#  WATCH    #78E650 B#  BACK";
+        hint = "#78E650 ^ v#  PICK      #78E650 A#  WATCH";
     } else if (level == KID_LEVEL_SHOWS) {
-        hint = g && g->kind == KID_ITEM_SHOW ? "#78E650 < >#  PICK    #78E650 A#  OPEN    #78E650 B#  BACK"
-                                             : "#78E650 < >#  PICK    #78E650 A#  WATCH    #78E650 B#  BACK";
+        hint = g && g->kind == KID_ITEM_SHOW ? "#78E650 < >#  PICK      #78E650 A#  OPEN"
+                                             : "#78E650 < >#  PICK      #78E650 A#  WATCH";
     } else {
         hint = g && g->kind == KID_ITEM_SHOWS ? "#78E650 < >#  PICK      #78E650 A#  OPEN"
                                               : "#78E650 < >#  PICK      #78E650 A#  PLAY";

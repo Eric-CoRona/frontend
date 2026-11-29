@@ -854,7 +854,7 @@ static void build_ui(void) {
         ep_img[r] = lv_img_create(ep_row[r]);
         lv_img_set_src(ep_img[r], &ui_img_blank);
         lv_obj_set_size(ep_img[r], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_align(ep_img[r], LV_ALIGN_LEFT_MID, 8 + thumb_w / 2, 0);
+        lv_obj_align(ep_img[r], LV_ALIGN_LEFT_MID, 8, 0);
         lv_obj_set_style_translate_x(ep_img[r], 0, MU_OBJ_MAIN_DEFAULT);
 
         ep_num[r] = make_label(ep_row[r], 3, KID_COL_BLUE);

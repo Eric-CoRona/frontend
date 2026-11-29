@@ -44,7 +44,6 @@
 #include <common/saver/glitch.h>
 #include <common/saver/hallway.h>
 #include <common/saver/moss.h>
-#include <common/saver/poodle.h>
 #include <common/config/kidmode.h>
 
 typedef struct {
@@ -285,12 +284,11 @@ enum {
     saver_type_glitch = 17,
     saver_type_hallway = 18,
     saver_type_moss = 19,
-    saver_type_poodle = 20,
 };
 
-// Kid mode always uses the sleeping poodle; the parent's own choice is left alone.
+// Kid mode always uses the bouncing octagon (the DVD saver's motion); the parent's own choice is left alone.
 static int kid_saver_type(const int type) {
-    return kid_child_active() ? saver_type_poodle : type;
+    return kid_child_active() ? saver_type_dvd : type;
 }
 
 static char video_saver_path[MAX_BUFFER_SIZE];
@@ -306,7 +304,6 @@ static const char *saver_type_name(const int type) {
         "disabled",      "dvd",         "starfield", "matrix",         "firefly",  "pulse_grid", "trace",
         "constellation", "mystify",     "maze",      "blockfall",      "datetime", "video",      "slideshow",
         "boxart",        "blue_screen", "lava_lamp", "gravity_glitch", "hallway",  "moss",
-        "poodle",
     };
     return type >= 0 && type < (int) (sizeof(names) / sizeof(names[0])) ? names[type] : "unknown";
 }
@@ -316,7 +313,6 @@ static int saver_active(void) {
     if (active_saver == saver_type_glitch) return glitch_active();
     if (active_saver == saver_type_hallway) return hallway_active();
     if (active_saver == saver_type_moss) return moss_active();
-    if (active_saver == saver_type_poodle) return poodle_active();
     if (active_saver == saver_type_bsod) return bsod_active();
     if (active_saver == saver_type_boxart) return boxart_active();
     if (active_saver == saver_type_slideshow) return slideshow_active();
@@ -385,8 +381,6 @@ static void saver_update(void) {
         hallway_update();
     else if (active_saver == saver_type_moss)
         moss_update();
-    else if (active_saver == saver_type_poodle)
-        poodle_update();
 }
 
 static void saver_render(SDL_Renderer *r) {
@@ -431,8 +425,6 @@ static void saver_render(SDL_Renderer *r) {
         hallway_render(r);
     else if (active_saver == saver_type_moss)
         moss_render(r);
-    else if (active_saver == saver_type_poodle)
-        poodle_render(r);
 }
 
 // Puts back whatever was drawing the background before the video saver took it over
@@ -494,8 +486,6 @@ static void saver_stop(void) {
         hallway_stop();
     else if (active_saver == saver_type_moss)
         moss_stop();
-    else if (active_saver == saver_type_poodle)
-        poodle_stop();
 }
 
 static void reload_saver(void) {
@@ -521,7 +511,6 @@ static void reload_saver(void) {
     glitch_shutdown();
     hallway_shutdown();
     moss_shutdown();
-    poodle_shutdown();
 
     const int type = kid_saver_type(config.settings.power.saver_type);
 
@@ -564,8 +553,6 @@ static void reload_saver(void) {
             init_ok = hallway_init(monitor.renderer, device.screen.width, device.screen.height);
         } else if (type == saver_type_moss) {
             init_ok = moss_init(monitor.renderer, device.screen.width, device.screen.height);
-        } else if (type == saver_type_poodle) {
-            init_ok = poodle_init(monitor.renderer, device.screen.width, device.screen.height);
         } else if (type == saver_type_video) {
             char saver_video[MAX_BUFFER_SIZE];
             snprintf(saver_video, sizeof(saver_video), "%s/%simage/screensaver.mp4", theme_base, mux_dim);
@@ -591,7 +578,9 @@ static void reload_saver(void) {
                     snprintf(saver_image, sizeof(saver_image), OPT_SHARE_PATH "media/logo.png");
             }
 
-            init_ok = dvd_init(monitor.renderer, saver_image, device.screen.width, device.screen.height);
+            init_ok = kid_child_active()
+                          ? dvd_init_kid_octagon(monitor.renderer, device.screen.width, device.screen.height)
+                          : dvd_init(monitor.renderer, saver_image, device.screen.width, device.screen.height);
         } else if (type == saver_type_slideshow) {
             char slide_dirs[4][MAX_BUFFER_SIZE];
             const char *slide_dir_ptrs[4];
@@ -897,7 +886,6 @@ void sdl_cleanup(void) {
     glitch_shutdown();
     hallway_shutdown();
     moss_shutdown();
-    poodle_shutdown();
 
     if (monitor.shadow_layer) {
         SDL_DestroyTexture(monitor.shadow_layer);

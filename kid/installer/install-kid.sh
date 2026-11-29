@@ -4,6 +4,7 @@
 # What goes where (all staged in Downloads\kidmode-2606, checked against its SHA256SUMS):
 #   ROOTFS (ext4)  /opt/muos/frontend/  lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn
 #                                       muhotkey (kid idle sleep) muxcharge (kid charging screen)
+#                                       muxmedia (Wasabi video player: kid controls and pause screen for Shows)
 #                  /opt/muos/script/var/audio.sh   (kid boot volume: 20%, or 0 if it was muted)
 #                  /opt/muos/script/init/S75bluetooth.sh (Bluetooth stays off in kid mode)
 #                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
@@ -47,6 +48,24 @@
 #                                                        box art put back), switch removed
 #   sudo bash ~/muos-build/install-kid.sh --kidmode-off  only removes the switch
 #
+# Profiles (one per child / SD card). Without --profile everything is as above (the first card).
+#   sudo bash ~/muos-build/install-kid.sh --profile lucy [--restore|--kidmode-off]
+#     staging   Downloads\kidmode-<profile>           (instead of Downloads\kidmode-2606)
+#     backups   ~/muos-build/profiles/<profile>/      (stock-backup/, kid-previous.sha256)
+#     saves     Documents\muOS-save-backups\<profile>\
+#   A profile also writes its name to /opt/muos/config/kid_palette (the kid UI colours);
+#   --restore removes it. A profile's staging may also hold covers/ (used instead of boxart/) and roms/<Game>/<file>
+#   (copied to ROMS/GBA/<Game>/ on the card; never overwrites a different file; --restore
+#   leaves the games on the card).
+#
+# Shows (any staging, made by make-shows.sh): shows/<Show>/<episode>.mp4 and shows/<Movie>.mp4 go to
+#   ROMS/Shows/ on the card (never overwrites a different file; --restore leaves them), shows-covers/*.png
+#   to MUOS/info/catalogue/Shows/box/, shows-previews/*.png (85x48 episode list thumbnails) to
+#   MUOS/info/catalogue/Shows/preview/. If the staging has shows-core.cfg, it is written as the muOS
+#   folder core assignment for ROMS/Shows and every show folder (/opt/muos/share/info/content/Shows[/<Show>]/core.cfg),
+#   so A plays a video straight away. Likewise roms-core.cfg for each ROMS/GBA/<Game> folder this
+#   script installs games into. An existing different assignment is left alone (muOS wrote it).
+#
 # Every run (install, --restore, --kidmode-off) first copies MUOS/save to
 # Documents\muOS-save-backups\<date> and stops if that backup cannot be verified.
 
@@ -54,29 +73,86 @@ set -eu
 
 [ "$(id -u)" = 0 ] || { echo "Run with sudo: sudo bash $0" >&2; exit 1; }
 
+MODE=install
+PROFILE=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--profile) [ $# -ge 2 ] || { echo "--profile needs a name" >&2; exit 2; }; PROFILE=$2; shift 2 ;;
+		--profile=*) PROFILE=${1#--profile=}; shift ;;
+		install | --restore | --kidmode-off) MODE=$1; shift ;;
+		*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off]" >&2; exit 2 ;;
+	esac
+done
+case "$PROFILE" in
+	'') ;;
+	*[!a-z0-9_-]*) echo "Profile names use a-z, 0-9, - and _ only." >&2; exit 2 ;;
+esac
+shopt -s nullglob
+
 USER_HOME=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+if [ -n "$PROFILE" ]; then
+	STAGE_NAME="kidmode-$PROFILE"
+	PROFILE_DIR="$USER_HOME/muos-build/profiles/$PROFILE"
+else
+	STAGE_NAME="kidmode-2606"
+	PROFILE_DIR="$USER_HOME/muos-build"
+fi
 # Windows home folder (Downloads, Documents): KID_WIN_HOME, or the one user folder under
-# /mnt/c/Users that has Downloads/kidmode-2606.
+# /mnt/c/Users that has Downloads/<staging folder>.
 WIN_HOME=${KID_WIN_HOME:-}
 if [ -z "$WIN_HOME" ]; then
-	for d in /mnt/c/Users/*/; do [ -d "${d}Downloads/kidmode-2606" ] && WIN_HOME=${d%/}; done
+	for d in /mnt/c/Users/*/; do [ -d "${d}Downloads/$STAGE_NAME" ] && WIN_HOME=${d%/}; done
 fi
-[ -n "$WIN_HOME" ] || { echo "Can't find Downloads/kidmode-2606 under /mnt/c/Users; set KID_WIN_HOME=/mnt/c/Users/<you>." >&2; exit 1; }
-NEW="$WIN_HOME/Downloads/kidmode-2606"
+[ -n "$WIN_HOME" ] || { echo "Can't find Downloads/$STAGE_NAME under /mnt/c/Users; set KID_WIN_HOME=/mnt/c/Users/<you>." >&2; exit 1; }
+NEW="$WIN_HOME/Downloads/$STAGE_NAME"
+[ -d "$NEW" ] || { echo "No staging folder $NEW" >&2; exit 1; }
 STOCK_REF="$USER_HOME/muos-image/stock-frontend/frontend"
 OS_STOCK_REF="$USER_HOME/muos-build/os-stock"
-BACKUP="$USER_HOME/muos-build/stock-backup"
+BACKUP="$PROFILE_DIR/stock-backup"
 WIN_BACKUP="$NEW/stock-backup"
-PREVIOUS="$USER_HOME/muos-build/kid-previous.sha256"
+PREVIOUS="$PROFILE_DIR/kid-previous.sha256"
 BOOTLOGO_STOCK="$USER_HOME/muos-build/bootlogo-stock.sha256"
 MNT=/mnt/muos-root
 BOOTMNT=/mnt/muos-boot
 STOREMNT=/mnt/muos-store
-FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
+FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
 # Everything staged under share-kid/ (splash images and sound/*.wav), as paths relative to share/kid
 SHARE_FILES=$(cd "$NEW/share-kid" 2>/dev/null && find . -type f | sed 's|^\./||' | sort)
 BOX_REL="MUOS/info/catalogue/Nintendo Game Boy Advance/box"
-MODE=${1:-install}
+# Covers: covers/ if the staging has one, else boxart/ (the first card's layout)
+BOXSRC="$NEW/boxart"
+[ -d "$NEW/covers" ] && BOXSRC="$NEW/covers"
+# Games: roms/<Game>/<file> in the staging go to ROMS/GBA/<Game>/<file> on the card
+ROMSRC="$NEW/roms"
+ROM_REL="ROMS/GBA"
+# (an array: game file names contain spaces)
+ROM_FILES=()
+[ -d "$ROMSRC" ] && mapfile -t ROM_FILES < <(cd "$ROMSRC" && find . -type f | sed 's|^\./||' | sort)
+# Shows: shows/<Show>/<file> and shows/<Movie> go to ROMS/Shows/; covers to the Shows catalogue
+SHOWSRC="$NEW/shows"
+SHOW_REL="ROMS/Shows"
+SHOWCOVSRC="$NEW/shows-covers"
+SHOWBOX_REL="MUOS/info/catalogue/Shows/box"
+SHOW_FILES=()
+[ -d "$SHOWSRC" ] && mapfile -t SHOW_FILES < <(cd "$SHOWSRC" && find . -type f ! -name '*.part' | sed 's|^\./||' | sort)
+SHOWCOV_FILES=()
+[ -d "$SHOWCOVSRC" ] && mapfile -t SHOWCOV_FILES < <(cd "$SHOWCOVSRC" && find . -maxdepth 1 -type f -name '*.png' | sed 's|^\./||' | sort)
+SHOWPRESRC="$NEW/shows-previews"
+SHOWPRE_REL="MUOS/info/catalogue/Shows/preview"
+SHOWPRE_FILES=()
+[ -d "$SHOWPRESRC" ] && mapfile -t SHOWPRE_FILES < <(cd "$SHOWPRESRC" && find . -maxdepth 1 -type f -name '*.png' | sed 's|^\./||' | sort)
+# Folder core assignments (muOS info/content/<folder under ROMS>/core.cfg), relative folder names
+CORE_DIRS=()
+if [ -f "$NEW/shows-core.cfg" ] && [ "${#SHOW_FILES[@]}" -gt 0 ]; then
+	CORE_DIRS+=("Shows")
+	for r in "${SHOW_FILES[@]}"; do case "$r" in */*) CORE_DIRS+=("Shows/${r%/*}") ;; esac; done
+fi
+if [ -f "$NEW/roms-core.cfg" ]; then
+	for r in "${ROM_FILES[@]}"; do case "$r" in */*) CORE_DIRS+=("GBA/${r%/*}") ;; esac; done
+fi
+[ "${#CORE_DIRS[@]}" -eq 0 ] || mapfile -t CORE_DIRS < <(printf '%s
+' "${CORE_DIRS[@]}" | sort -u)
+core_src() { case "$1" in Shows | Shows/*) printf '%s' "$NEW/shows-core.cfg" ;; *) printf '%s' "$NEW/roms-core.cfg" ;; esac; }
 
 # Where a FILES entry lives on the card and where its stock 2606.0 copy is kept on the PC.
 # Entries starting with os/ are muOS system files under /opt/muos (e.g. os/script/var/theme.sh).
@@ -85,8 +161,9 @@ stock() { case "$1" in os/*) printf '%s' "$OS_STOCK_REF/${1#os/}" ;; *) printf '
 
 case "$MODE" in
 	install|--restore|--kidmode-off) ;;
-	*) echo "usage: sudo bash $0 [--restore|--kidmode-off]" >&2; exit 2 ;;
+	*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off]" >&2; exit 2 ;;
 esac
+[ -z "$PROFILE" ] || echo "Profile: $PROFILE (staging $STAGE_NAME, backups $PROFILE_DIR)"
 
 # --- find the card's partitions -----------------------------------------------
 # blkid reads labels straight from the disk (WSL has no udev database for lsblk to use)
@@ -133,6 +210,9 @@ SHARE="$MNT/opt/muos/share"
 KIDDIR="$SHARE/kid"
 BL="$BOOTMNT/bootlogo.bmp"
 BOX="$STOREMNT/$BOX_REL"
+SHOWBOX="$STOREMNT/$SHOWBOX_REL"
+SHOWPRE="$STOREMNT/$SHOWPRE_REL"
+CONTENT="$SHARE/info/content"
 for f in $FILES; do
 	[ -f "$(card "$f")" ] || { echo "$PART does not look like a muOS root filesystem (no /opt/muos/frontend/$f)." >&2; exit 1; }
 done
@@ -143,7 +223,7 @@ done
 # --- back up the game saves first (every run, before anything on the card changes) ---
 # Same layout as Backup-Saves.ps1: Documents\muOS-save-backups\<yyyy-MM-dd_HHmm>\save\...,
 # every file hash-checked, newest 30 kept. Read-only on the card. A failed backup stops the run.
-SAVE_BACKUP_ROOT=${KID_SAVE_BACKUP_ROOT:-$WIN_HOME/Documents/muOS-save-backups}
+SAVE_BACKUP_ROOT=${KID_SAVE_BACKUP_ROOT:-$WIN_HOME/Documents/muOS-save-backups${PROFILE:+/$PROFILE}}
 backup_saves() {
 	local src="$STOREMNT/MUOS/save" stamp dest n=2
 	SAVE_BACKUP_DEST=""
@@ -252,7 +332,7 @@ if [ "$MODE" = "--restore" ]; then
 	[ -d "$KIDDIR" ] && echo "share/kid kept: it holds files this script did not put there"
 	# Box art: put backed-up originals back, remove the ones we added
 	if [ -d "$BOX" ]; then
-		for b in "$NEW"/boxart/*.png; do
+		for b in "$BOXSRC"/*.png; do
 			n=$(basename "$b")
 			[ -f "$BOX/$n" ] || continue
 			if [ -f "$BACKUP/boxart/$n" ]; then
@@ -264,6 +344,22 @@ if [ "$MODE" = "--restore" ]; then
 			fi
 		done
 	fi
+	# Show covers we added: removed (videos stay on the card, like games)
+	for c in "${SHOWCOV_FILES[@]}"; do
+		t="$SHOWBOX/$c"
+		[ -f "$t" ] || continue
+		if is_our_box "$t"; then rm -f "$t"; echo "Removed show cover $c"; else echo "Show cover $c is not ours, left alone"; fi
+	done
+	for c in "${SHOWPRE_FILES[@]}"; do
+		t="$SHOWPRE/$c"
+		[ -f "$t" ] || continue
+		if is_our_box "$t"; then rm -f "$t"; echo "Removed episode preview $c"; else echo "Episode preview $c is not ours, left alone"; fi
+	done
+	# Folder core assignments we wrote (identical to the staged one): removed
+	for d in "${CORE_DIRS[@]}"; do
+		t="$CONTENT/$d/core.cfg"
+		[ -f "$t" ] && [ "$(sha "$t")" = "$(sha "$(core_src "$d")")" ] && rm -f "$t" && echo "Removed core assignment $d"
+	done
 	# Power LED setting back to what it was before the first install
 	# muOS settings back to what they were before the first install
 	for kv in $KID_SETTINGS; do
@@ -273,7 +369,7 @@ if [ "$MODE" = "--restore" ]; then
 			echo "Restored $k to $(cat "$CFG/$k")"
 		fi
 	done
-	rm -f "$CFG/kidmode" "$CFG/kid_clock" "$CFG/kid_slide_perf"
+	rm -f "$CFG/kidmode" "$CFG/kid_clock" "$CFG/kid_slide_perf" "$CFG/kid_palette"
 	sync
 	echo "Back to stock: files and boot logo restored, kid extras removed, kid mode switch removed."
 	exit 0
@@ -322,6 +418,38 @@ for s in $SHARE_FILES; do
 	fi
 done
 
+# Games staged for this card: an existing different file of the same name is not ours to replace
+for r in "${ROM_FILES[@]}"; do
+	t="$STOREMNT/$ROM_REL/$r"
+	[ -e "$t" ] || continue
+	if [ "$(sha "$t")" = "$(sha "$ROMSRC/$r")" ]; then echo "game $r: already on the card"
+	else echo "$ROM_REL/$r on the card is a different file. Stopping, nothing changed." >&2; exit 1
+	fi
+done
+
+# Shows: same rule as games
+for r in "${SHOW_FILES[@]}"; do
+	t="$STOREMNT/$SHOW_REL/$r"
+	[ -e "$t" ] || continue
+	if [ "$(sha "$t")" = "$(sha "$SHOWSRC/$r")" ]; then echo "show $r: already on the card"
+	else echo "$SHOW_REL/$r on the card is a different file. Stopping, nothing changed." >&2; exit 1
+	fi
+done
+for c in "${SHOWCOV_FILES[@]}"; do
+	t="$SHOWBOX/$c"
+	[ -e "$t" ] || continue
+	is_our_box "$t" || { echo "$SHOWBOX_REL/$c on the card is not ours. Stopping, nothing changed." >&2; exit 1; }
+done
+for c in "${SHOWPRE_FILES[@]}"; do
+	t="$SHOWPRE/$c"
+	[ -e "$t" ] || continue
+	is_our_box "$t" || { echo "$SHOWPRE_REL/$c on the card is not ours. Stopping, nothing changed." >&2; exit 1; }
+done
+for d in "${CORE_DIRS[@]}"; do
+	t="$CONTENT/$d/core.cfg"
+	[ -f "$t" ] && [ "$(sha "$t")" != "$(sha "$(core_src "$d")")" ] && echo "core assignment $d: muOS already has a different one, left alone"
+done
+
 # --- back up stock files ------------------------------------------------------
 for f in $FILES; do
 	is_stock "$f" || continue
@@ -348,7 +476,7 @@ if listed "$BL" "$BOOTLOGO_STOCK"; then
 fi
 # Box art already on the card with different content that is not ours: back it up once
 if [ -d "$BOX" ]; then
-	for b in "$NEW"/boxart/*.png; do
+	for b in "$BOXSRC"/*.png; do
 		n=$(basename "$b"); t="$BOX/$n"
 		[ -f "$t" ] || continue
 		[ "$(sha "$t")" = "$(sha "$b")" ] && continue
@@ -384,11 +512,58 @@ for s in $SHARE_FILES; do
 	echo "Installed share/kid/$s"
 done
 mkdir -p "$BOX"
-for b in "$NEW"/boxart/*.png; do
+for b in "$BOXSRC"/*.png; do
 	n=$(basename "$b")
 	[ -f "$BOX/$n" ] && [ "$(sha "$BOX/$n")" = "$(sha "$b")" ] && continue
 	put_plain "$b" "$BOX/$n"
 	echo "Installed box art $n"
+done
+for r in "${ROM_FILES[@]}"; do
+	t="$STOREMNT/$ROM_REL/$r"
+	[ -f "$t" ] && [ "$(sha "$t")" = "$(sha "$ROMSRC/$r")" ] && continue
+	mkdir -p "$(dirname "$t")"
+	put_plain "$ROMSRC/$r" "$t"
+	echo "Installed game $r"
+done
+for r in "${SHOW_FILES[@]}"; do
+	t="$STOREMNT/$SHOW_REL/$r"
+	[ -f "$t" ] && [ "$(sha "$t")" = "$(sha "$SHOWSRC/$r")" ] && continue
+	mkdir -p "$(dirname "$t")"
+	put_plain "$SHOWSRC/$r" "$t"
+	echo "Installed show $r"
+done
+[ "${#SHOWCOV_FILES[@]}" -eq 0 ] || mkdir -p "$SHOWBOX"
+for c in "${SHOWCOV_FILES[@]}"; do
+	[ -f "$SHOWBOX/$c" ] && [ "$(sha "$SHOWBOX/$c")" = "$(sha "$SHOWCOVSRC/$c")" ] && continue
+	put_plain "$SHOWCOVSRC/$c" "$SHOWBOX/$c"
+	echo "Installed show cover $c"
+done
+[ "${#SHOWPRE_FILES[@]}" -eq 0 ] || mkdir -p "$SHOWPRE"
+for c in "${SHOWPRE_FILES[@]}"; do
+	[ -f "$SHOWPRE/$c" ] && [ "$(sha "$SHOWPRE/$c")" = "$(sha "$SHOWPRESRC/$c")" ] && continue
+	put_plain "$SHOWPRESRC/$c" "$SHOWPRE/$c"
+	echo "Installed episode preview $c"
+done
+# Folder core assignments: only where muOS has none (an existing different one is the parent's choice)
+CORE_WRITTEN=()
+for d in "${CORE_DIRS[@]}"; do
+	t="$CONTENT/$d/core.cfg"
+	src=$(core_src "$d")
+	if [ -f "$t" ]; then
+		[ "$(sha "$t")" = "$(sha "$src")" ] && CORE_WRITTEN+=("$d")
+		continue
+	fi
+	dir="$CONTENT"
+	install -d -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 755 "$CONTENT"
+	IFS=/ read -ra parts <<<"$d"
+	for part in "${parts[@]}"; do
+		dir="$dir/$part"
+		[ -d "$dir" ] || install -d -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 755 "$dir"
+	done
+	install -o "$(stat -c %u "$SHARE")" -g "$(stat -c %g "$SHARE")" -m 644 "$src" "$t.kidnew"
+	mv -f "$t.kidnew" "$t"
+	CORE_WRITTEN+=("$d")
+	echo "Installed core assignment $d"
 done
 
 # --- muOS settings (power LED, Wi-Fi at boot, startup, random theme) -----------
@@ -416,6 +591,17 @@ if [ ! -e "$CFG/kidmode" ]; then
 fi
 echo "Kid mode switch: $(ls -l "$CFG/kidmode")"
 
+# --- colour palette (profiles only): the kid UI reads its palette name from config/kid_palette;
+# without a profile the file is left alone (absent = the first card's default colours)
+if [ -n "$PROFILE" ] && [ "$(cat "$CFG/kid_palette" 2>/dev/null)" != "$PROFILE" ]; then
+	printf '%s
+' "$PROFILE" >"$CFG/kid_palette.kidnew"
+	chown --reference="$CFG" "$CFG/kid_palette.kidnew"
+	chmod 644 "$CFG/kid_palette.kidnew"
+	mv -f "$CFG/kid_palette.kidnew" "$CFG/kid_palette"
+	echo "Colour palette: $PROFILE"
+fi
+
 # measured timing has been copied to the PC above; start fresh on the next boot
 [ -f "$PERF_FILE" ] && rm -f "$PERF_FILE" && echo "Removed kid_slide_perf from the card (next boot measures fresh)"
 
@@ -426,11 +612,19 @@ check() { if [ "$(sha "$1")" = "$(sha "$2")" ]; then echo "VERIFIED $3"; else ec
 for f in $FILES; do check "$(card "$f")" "$NEW/$f" "$f"; done
 check "$BL" "$NEW/bootlogo.bmp" bootlogo.bmp
 for s in $SHARE_FILES; do check "$KIDDIR/$s" "$NEW/share-kid/$s" "share/kid/$s"; done
-for b in "$NEW"/boxart/*.png; do n=$(basename "$b"); check "$BOX/$n" "$b" "box art $n"; done
+for b in "$BOXSRC"/*.png; do n=$(basename "$b"); check "$BOX/$n" "$b" "box art $n"; done
+for r in "${ROM_FILES[@]}"; do check "$STOREMNT/$ROM_REL/$r" "$ROMSRC/$r" "game $r"; done
+for r in "${SHOW_FILES[@]}"; do check "$STOREMNT/$SHOW_REL/$r" "$SHOWSRC/$r" "show $r"; done
+for c in "${SHOWCOV_FILES[@]}"; do check "$SHOWBOX/$c" "$SHOWCOVSRC/$c" "show cover $c"; done
+for c in "${SHOWPRE_FILES[@]}"; do check "$SHOWPRE/$c" "$SHOWPRESRC/$c" "episode preview $c"; done
+for d in "${CORE_WRITTEN[@]}"; do check "$CONTENT/$d/core.cfg" "$(core_src "$d")" "core assignment $d"; done
 for kv in $KID_SETTINGS; do
 	k=${kv%%=*}; v=${kv#*=}
 	[ -f "$CFG/$k" ] || continue
 	if [ "$(cat "$CFG/$k")" = "$v" ]; then echo "VERIFIED $k = $v"; else echo "MISMATCH $k" >&2; OK=0; fi
 done
+if [ -n "$PROFILE" ]; then
+	if [ "$(cat "$CFG/kid_palette" 2>/dev/null)" = "$PROFILE" ]; then echo "VERIFIED colour palette $PROFILE"; else echo "MISMATCH colour palette" >&2; OK=0; fi
+fi
 [ "$OK" = 1 ] || exit 1
 echo "All done. Now detach the reader: usbipd detach --busid <BUSID>"

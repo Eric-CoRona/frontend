@@ -66,8 +66,12 @@
 #   so A plays a video straight away. Likewise roms-core.cfg for each ROMS/GBA/<Game> folder this
 #   script installs games into. An existing different assignment is left alone (muOS wrote it).
 #
-# Every run (install, --restore, --kidmode-off) first copies MUOS/save to
-# Documents\muOS-save-backups\<date> and stops if that backup cannot be verified.
+# Every run (install, --restore, --kidmode-off) first copies MUOS/save and MUOS/pickles/sram (where
+# the in-game saves really are) to Documents\muOS-save-backups\<date> and stops if that backup
+# cannot be verified.
+#
+# CPU: muOS runs mGBA at "performance" only if the game's own content folder has a core.gov, so an
+# install adds it to every GBA folder that has a core.cfg and no CPU setting. Existing ones stay.
 
 set -eu
 
@@ -225,24 +229,32 @@ done
 # every file hash-checked, newest 30 kept. Read-only on the card. A failed backup stops the run.
 SAVE_BACKUP_ROOT=${KID_SAVE_BACKUP_ROOT:-$WIN_HOME/Documents/muOS-save-backups${PROFILE:+/$PROFILE}}
 backup_saves() {
-	local src="$STOREMNT/MUOS/save" stamp dest n=2
+	# <folder on the card>=<folder in the backup>. Pickles (muxretro) keeps the in-game saves in
+	# pickles/sram; MUOS/save only holds saves from RetroArch and other emulators.
+	local pairs="save=save pickles/sram=pickles-sram" stamp dest n=2 kv src out want got count=0 found=0
 	SAVE_BACKUP_DEST=""
-	if [ ! -d "$src" ]; then
-		echo "No MUOS/save on the card yet; no saves to back up"
+	for kv in $pairs; do [ -d "$STOREMNT/MUOS/${kv%%=*}" ] && found=1; done
+	if [ "$found" = 0 ]; then
+		echo "No save folders on the card yet; no saves to back up"
 		return 0
 	fi
 	stamp=$(date +%Y-%m-%d_%H%M)
 	dest="$SAVE_BACKUP_ROOT/$stamp"
 	while [ -e "$dest" ]; do dest="$SAVE_BACKUP_ROOT/$stamp-$n"; n=$((n + 1)); done
 	mkdir -p "$dest" || return 1
-	cp -r "$src" "$dest/save" || return 1
-	# every file copied byte-for-byte?
-	local want got
-	want=$(cd "$src" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
-	got=$(cd "$dest/save" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
-	[ "$want" = "$got" ] || return 1
+	for kv in $pairs; do
+		src="$STOREMNT/MUOS/${kv%%=*}"; out="$dest/${kv#*=}"
+		[ -d "$src" ] || continue
+		cp -r "$src" "$out" || return 1
+		# every file copied byte-for-byte?
+		want=$(cd "$src" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+		got=$(cd "$out" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+		[ "$want" = "$got" ] || return 1
+		count=$((count + $(find "$src" -type f | wc -l)))
+	done
 	SAVE_BACKUP_DEST=$dest
-	echo "Backed up $(find "$src" -type f | wc -l) save files to ${dest#$WIN_HOME/}"
+	echo "Backed up $count save files to ${dest#$WIN_HOME/}"
+	[ "$count" -gt 0 ] || echo "WARNING: the save folders on the card are empty, so nothing was backed up." >&2
 	# keep the newest 30 dated backups
 	find "$SAVE_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
 		-regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}(-[0-9]+)?' -printf '%f\n' |
@@ -566,6 +578,19 @@ for d in "${CORE_DIRS[@]}"; do
 	echo "Installed core assignment $d"
 done
 
+# --- full CPU speed for GBA games -----------------------------------------------
+# Same file muOS writes when a core is assigned in its own menu: one word, no newline.
+GOV_WRITTEN=()
+while IFS= read -r -d '' t; do
+	dir=$(dirname "$t")
+	[ -e "$dir/core.gov" ] && continue
+	install -o "$(stat -c %u "$t")" -g "$(stat -c %g "$t")" -m "$(stat -c %a "$t")" /dev/null "$dir/core.gov.kidnew"
+	printf 'performance' >"$dir/core.gov.kidnew"
+	mv -f "$dir/core.gov.kidnew" "$dir/core.gov"
+	GOV_WRITTEN+=("$dir/core.gov")
+	echo "Set full CPU speed for ${dir#"$CONTENT/"}"
+done < <(find "$CONTENT/GBA" -type f -name core.cfg -print0 2>/dev/null | sort -z)
+
 # --- muOS settings (power LED, Wi-Fi at boot, startup, random theme) -----------
 for kv in $KID_SETTINGS; do
 	k=${kv%%=*}; v=${kv#*=}; b=$(setting_backup "$k")
@@ -618,6 +643,9 @@ for r in "${SHOW_FILES[@]}"; do check "$STOREMNT/$SHOW_REL/$r" "$SHOWSRC/$r" "sh
 for c in "${SHOWCOV_FILES[@]}"; do check "$SHOWBOX/$c" "$SHOWCOVSRC/$c" "show cover $c"; done
 for c in "${SHOWPRE_FILES[@]}"; do check "$SHOWPRE/$c" "$SHOWPRESRC/$c" "episode preview $c"; done
 for d in "${CORE_WRITTEN[@]}"; do check "$CONTENT/$d/core.cfg" "$(core_src "$d")" "core assignment $d"; done
+for g in "${GOV_WRITTEN[@]}"; do
+	if [ "$(cat "$g")" = performance ]; then echo "VERIFIED CPU speed ${g#"$CONTENT/"}"; else echo "MISMATCH $g" >&2; OK=0; fi
+done
 for kv in $KID_SETTINGS; do
 	k=${kv%%=*}; v=${kv#*=}
 	[ -f "$CFG/$k" ] || continue

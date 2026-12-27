@@ -5,6 +5,7 @@ a stock muOS file or a credential.
 File                         Where it lives on the PC (WSL Ubuntu unless noted)      What it is
 install-kid.sh               ~/muos-build/install-kid.sh (copy in ~/muos-build/tools)  the card installer (install / --restore / --kidmode-off)
 read-perf.sh                 ~/muos-build/read-perf.sh                               read-only: prints the carousel slide timing from the card
+check-lag.sh                 ~/muos-build/check-lag.sh                               read-only: looks for causes of in-game lag, copies game saves to the PC (--fix sets full CPU speed)
 build-kid.sh                 ~/muos-build/build-kid.sh                               builds the frontend in the Debian 12 arm64 chroot (~/muos-build/bookworm)
 patch_os.py                  ~/muos-build/tools/patch_os.py                          generates the audio.sh, S75bluetooth.sh, halt.sh, S99muos.sh patches
 patch_theme.py               ~/muos-build/tools/patch_theme.py                       generates the theme.sh (SHOW_SPLASH) patch

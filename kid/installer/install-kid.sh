@@ -370,7 +370,13 @@ if [ "$MODE" = "--restore" ]; then
 	# Folder core assignments we wrote (identical to the staged one): removed
 	for d in "${CORE_DIRS[@]}"; do
 		t="$CONTENT/$d/core.cfg"
-		[ -f "$t" ] && [ "$(sha "$t")" = "$(sha "$(core_src "$d")")" ] && rm -f "$t" && echo "Removed core assignment $d"
+		if [ -f "$t" ] && [ "$(sha "$t")" = "$(sha "$(core_src "$d")")" ]; then
+			rm -f "$t"
+			echo "Removed core assignment $d"
+			# the CPU setting we added with it (muOS's own assignments keep theirs)
+			g="$CONTENT/$d/core.gov"
+			[ "$(cat "$g" 2>/dev/null)" != performance ] || rm -f "$g"
+		fi
 	done
 	# Power LED setting back to what it was before the first install
 	# muOS settings back to what they were before the first install

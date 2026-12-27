@@ -77,7 +77,7 @@ report() {
 	echo "idle CPU setting:      $(value "$OPT/config/settings/power/gov_idle")"
 	echo "idle display / sleep:  $(value "$OPT/config/settings/power/idle_display") / $(value "$OPT/config/settings/power/idle_sleep")"
 	echo "swap / zram:           $(value "$OPT/config/settings/advanced/swapfile") / $(value "$OPT/config/settings/advanced/zramfile")"
-	echo "debug log:             $(value "$OPT/config/settings/advanced/debug_mode")"
+	echo "debug log:             $(value "$OPT/config/system/debug_mode")"
 	echo
 	echo "== Games =="
 	local rom rel dir name gov code title crc

@@ -206,6 +206,20 @@ static void del_old_proc(const int signo) {
     }
 }
 
+// Undo the idle governor, but only while it is still in place. The suspend script restores the real
+// governor on wake and then restarts this service; if the device dimmed while asleep, the value
+// saved here is suspend's own powersave, and writing that back left games stuck on the slowest CPU
+// speed (lag spikes until a restart).
+static void undo_idle_governor(const char *governor) {
+    if (strcmp(governor, config.settings.power.gov.idle) == 0) return;
+
+    char *current = read_all_char_from(device.cpu.governor);
+    const int ours = current && strcmp(current, config.settings.power.gov.idle) == 0;
+    free(current);
+
+    if (ours) set_scaling_governor(governor, 0);
+}
+
 static void do_cleanup(const int signo) {
     (void) signo;
 
@@ -215,7 +229,7 @@ static void do_cleanup(const int signo) {
 
     // Only undo a governor change we made ourselves.  Content may have set
     // its own governor since we started, and a restart must not clobber it.
-    if (running_governor) set_scaling_governor(running_governor, 0);
+    if (running_governor) undo_idle_governor(running_governor);
     if (file_exist(WAKE_CPU_GOV)) remove(WAKE_CPU_GOV);
 
     for (int i = 0; i < combo_count; ++i) {
@@ -698,7 +712,7 @@ static void check_idle(idle_timer *timer, const uint32_t timeout_ms, const int i
         if (timer->active_name) printf("%s\n", timer->active_name);
 
         if (running_governor && previous_governor) {
-            set_scaling_governor(previous_governor, 0);
+            undo_idle_governor(previous_governor);
             free(running_governor);
             running_governor = NULL;
             free(previous_governor);

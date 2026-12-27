@@ -115,6 +115,9 @@ print("%08X"%c)' "$rom")
 	echo "== Player log lines about speed =="
 	grep -rhaE 'Governor|Running content|Content rate|quantum|underran|overran|Vsync|SwapInterval|Core Governor' "$OPT/log" 2>/dev/null | tail -n 200 || true
 	echo
+	echo "== Sleep and wake history (what woke the device each time) =="
+	tail -n 300 "$OPT/log/wake.trace" 2>/dev/null || echo "(none)"
+	echo
 	echo "== Free space =="
 	df -h "$MNT" "$STOREMNT" | sed 's/^/    /'
 }

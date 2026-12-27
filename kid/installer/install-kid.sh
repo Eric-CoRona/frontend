@@ -10,7 +10,9 @@
 #                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
 #                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
 #                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot)
-#                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0
+#                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0,
+#                                 power/saver_type=1 if it is 0 (screensaver on)
+#                  /opt/muos/share/kid/screensaver.png (kid badge for the DVD-bounce screensaver)
 #                  /opt/muos/script/var/theme.sh   (kid shut-down/restart splash in SHOW_SPLASH;
 #                                                   staged as os/script/var/theme.sh, stock copy in
 #                                                   ~/muos-build/os-stock)
@@ -299,6 +301,9 @@ put_plain() { cp "$1" "$2.kidnew" && mv -f "$2.kidnew" "$2"; }
 #   settings/general/startup=launcher  nothing resumes before the kid picker (frontend.sh)
 #   settings/advanced/random_theme=0   no random theme at shutdown (halt.sh), keeps the kid boot logo
 KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0"
+# Settings only switched on when they are off (0); another choice the parent made is kept.
+#   settings/power/saver_type=1        screensaver on (DVD bounce with the kid badge, share/kid/screensaver.png)
+KID_SETTINGS_IF_OFF="settings/power/saver_type=1"
 setting_backup() { printf '%s' "$BACKUP/config/$(printf '%s' "$1" | tr '/' '-')"; }
 set_setting() { # <key> <value>: rewrite the one-line setting, keeping its owner and mode
 	local f="$CFG/$1"
@@ -380,7 +385,7 @@ if [ "$MODE" = "--restore" ]; then
 	done
 	# Power LED setting back to what it was before the first install
 	# muOS settings back to what they were before the first install
-	for kv in $KID_SETTINGS; do
+	for kv in $KID_SETTINGS $KID_SETTINGS_IF_OFF; do
 		k=${kv%%=*}; b=$(setting_backup "$k")
 		if [ -f "$b" ] && [ -f "$CFG/$k" ]; then
 			set_setting "$k" "$(cat "$b")"
@@ -615,6 +620,26 @@ for kv in $KID_SETTINGS; do
 		echo "Set $k = $v"
 	fi
 done
+for kv in $KID_SETTINGS_IF_OFF; do
+	k=${kv%%=*}; v=${kv#*=}; b=$(setting_backup "$k")
+	if [ ! -f "$CFG/$k" ]; then
+		echo "No $k on the card; left as is"
+		continue
+	fi
+	cur=$(cat "$CFG/$k")
+	if [ "$cur" = 0 ] || [ -z "$cur" ]; then
+		if [ ! -f "$b" ]; then
+			mkdir -p "$(dirname "$b")"
+			cp "$CFG/$k" "$b"
+			chown -R "${SUDO_USER:-root}": "$BACKUP/config"
+			echo "Backed up $k ($(cat "$b"))"
+		fi
+		set_setting "$k" "$v"
+		echo "Set $k = $v"
+	else
+		echo "$k = $cur (already on, kept)"
+	fi
+done
 
 # --- kid mode switch ----------------------------------------------------------
 if [ ! -e "$CFG/kidmode" ]; then
@@ -656,6 +681,12 @@ for kv in $KID_SETTINGS; do
 	k=${kv%%=*}; v=${kv#*=}
 	[ -f "$CFG/$k" ] || continue
 	if [ "$(cat "$CFG/$k")" = "$v" ]; then echo "VERIFIED $k = $v"; else echo "MISMATCH $k" >&2; OK=0; fi
+done
+for kv in $KID_SETTINGS_IF_OFF; do
+	k=${kv%%=*}
+	[ -f "$CFG/$k" ] || continue
+	cur=$(cat "$CFG/$k")
+	if [ -n "$cur" ] && [ "$cur" != 0 ]; then echo "VERIFIED $k = $cur (on)"; else echo "MISMATCH $k" >&2; OK=0; fi
 done
 if [ -n "$PROFILE" ]; then
 	if [ "$(cat "$CFG/kid_palette" 2>/dev/null)" = "$PROFILE" ]; then echo "VERIFIED colour palette $PROFILE"; else echo "MISMATCH colour palette" >&2; OK=0; fi

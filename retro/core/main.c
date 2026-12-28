@@ -296,10 +296,44 @@ static int idle_saver_suppressed(void) {
     return !session_settings.idle_in_game && !pause_menu_is_active();
 }
 
+// idle.sh holds off dimming while this counter moves. muinput used to write it on every press (#392), but that was
+// lost in a later cleanup, so the dim timer ran out in the middle of play.
+static void note_input_activity(const uint32_t now) {
+    static uint32_t counter = 0;
+    static uint32_t last_write = 0;
+
+    if (counter && now - last_write < 1000) return;
+    last_write = now;
+    write_text_to_file(INPUT_ACTIVITY, "w", INT, (int) ++counter);
+}
+
+// Kid mode: true while buttons are being used. Only changes count, so a button stuck down in a bag does not keep
+// the screen on.
+static int kid_recently_played(void) {
+    static uint64_t last_mask = 0;
+    static uint32_t last_change = 0;
+    static int played = 0;
+
+    if (!kid_mode_active()) return 0;
+
+    const uint32_t now = SDL_GetTicks();
+    const uint64_t mask = mux_input_pressed_mask();
+    if (mask != last_mask) {
+        last_mask = mask;
+        last_change = now;
+        played = 1;
+        note_input_activity(now);
+    }
+    if (played && now - last_change >= KID_PLAY_ACTIVE_MS) played = 0;
+
+    return played;
+}
+
 static void idle_inhibit_publish(void) {
     static int published = 0;
 
-    const int inhibit = !session_settings.idle_in_game && !pause_menu_is_active();
+    const int recently_played = kid_recently_played();
+    const int inhibit = (!session_settings.idle_in_game || recently_played) && !pause_menu_is_active();
     if (inhibit == published) return;
 
     published = inhibit;
@@ -530,6 +564,17 @@ double core_auto_pace_target_ms(void) {
     return pace_fps > 0.0 ? 1000.0 / pace_fps : 0.0;
 }
 
+// Rate for the software deadline when vsync should be pacing but is not. A core close to the panel rate runs at the
+// panel rate, just as vsync would run it, and audio rate control absorbs the difference. Running it at its own rate
+// (59.73 Hz for GBA on a 59.97 Hz panel) drifts against the panel and shows a frame twice every few seconds.
+static double core_unsynced_pace_target_ms(void) {
+    const double panel = display_panel_refresh_hz();
+    if (panel > 0.0 && target_fps >= panel * SLOW_CORE_PACE_RATIO && target_fps <= panel / SLOW_CORE_PACE_RATIO)
+        return 1000.0 / panel;
+
+    return 1000.0 / target_fps;
+}
+
 static double core_nominal_emulation_fps(void) {
     if (core_declared_rate_needs_pacing()) {
         const double divisor = core_pace_divisor();
@@ -609,6 +654,7 @@ static void pace_core_output(const uint64_t frame_start, const unsigned frames, 
     double target_ms = core_managed_network                         ? 1000.0 / target_fps
                        : session_settings.fps_limit == fps_limit_50 ? 20.0
                        : audio_target_ms > 0.0                      ? audio_target_ms
+                       : auto_deadline_paced                        ? core_unsynced_pace_target_ms()
                                                                     : 1000.0 / target_fps;
     if (slower) target_ms /= speed_multiplier;
 
@@ -1076,7 +1122,13 @@ int main(const int argc, char *argv[]) {
             continue;
         }
         const uint64_t saver_start = perf_begin();
+        const uint64_t present_before_saver = display_present_serial();
         display_check_idle_saver();
+        if (display_present_serial() != present_before_saver) {
+            // The screensaver ran. Nothing redraws a paused menu by itself, so its last frame would stay on screen.
+            pause_menu_sync_input_mask();
+            lv_obj_invalidate(ui_screen);
+        }
         perf_end(perf_stage_service_saver, saver_start);
         const uint64_t controls_start = perf_begin();
         hotkeys_volume_bright_task();
@@ -1239,6 +1291,7 @@ int main(const int argc, char *argv[]) {
         }
 
         if (run_gameplay) {
+            governor_boost_gameplay_guard(loop_now);
             audio_bridge_apply_pending_min_latency();
             environment_apply_pending_av_info();
 

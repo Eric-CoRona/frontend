@@ -530,6 +530,17 @@ double core_auto_pace_target_ms(void) {
     return pace_fps > 0.0 ? 1000.0 / pace_fps : 0.0;
 }
 
+// Rate for the software deadline when vsync should be pacing but is not. A core close to the panel rate runs at the
+// panel rate, just as vsync would run it, and audio rate control absorbs the difference. Running it at its own rate
+// (59.73 Hz for GBA on a 59.97 Hz panel) drifts against the panel and shows a frame twice every few seconds.
+static double core_unsynced_pace_target_ms(void) {
+    const double panel = display_panel_refresh_hz();
+    if (panel > 0.0 && target_fps >= panel * SLOW_CORE_PACE_RATIO && target_fps <= panel / SLOW_CORE_PACE_RATIO)
+        return 1000.0 / panel;
+
+    return 1000.0 / target_fps;
+}
+
 static double core_nominal_emulation_fps(void) {
     if (core_declared_rate_needs_pacing()) {
         const double divisor = core_pace_divisor();
@@ -609,6 +620,7 @@ static void pace_core_output(const uint64_t frame_start, const unsigned frames, 
     double target_ms = core_managed_network                         ? 1000.0 / target_fps
                        : session_settings.fps_limit == fps_limit_50 ? 20.0
                        : audio_target_ms > 0.0                      ? audio_target_ms
+                       : auto_deadline_paced                        ? core_unsynced_pace_target_ms()
                                                                     : 1000.0 / target_fps;
     if (slower) target_ms /= speed_multiplier;
 

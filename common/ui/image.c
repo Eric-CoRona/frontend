@@ -27,7 +27,7 @@ static void read_image_dims(const char *path, int *w, int *h);
 static void free_scaled_raster(lv_obj_t *ui_img_obj);
 
 #define IMAGE_JOB_CAPACITY 16
-#define IMAGE_CACHE_COUNT  6
+#define IMAGE_CACHE_COUNT  16
 #define IMAGE_CACHE_BUDGET (24u * 1024u * 1024u)
 
 typedef struct {
@@ -70,6 +70,7 @@ static int image_thread_started;
 static int image_thread_stop;
 static image_job_t image_jobs[IMAGE_JOB_CAPACITY];
 static int image_job_count;
+static int image_job_busy; // the worker is on a job that has left the queue
 static image_result_t image_results[IMAGE_JOB_CAPACITY];
 static int image_result_count;
 static image_generation_t image_generations[IMAGE_JOB_CAPACITY * 2];
@@ -284,6 +285,7 @@ static void *image_worker(void *unused) {
         }
         const image_job_t job = image_jobs[0];
         memmove(image_jobs, image_jobs + 1, (size_t) (--image_job_count) * sizeof(*image_jobs));
+        image_job_busy = 1;
         pthread_mutex_unlock(&image_lock);
 
         const uint64_t start = SDL_GetPerformanceCounter();
@@ -302,6 +304,7 @@ static void *image_worker(void *unused) {
             image_results[image_result_count++] = (image_result_t) {.job = job, .buffer = buffer, .work_ms = work_ms};
         } else
             image_buffer_release(buffer);
+        image_job_busy = 0;
         pthread_mutex_unlock(&image_lock);
     }
     return NULL;
@@ -370,6 +373,23 @@ void image_async_tick(void) {
         lv_obj_set_style_pad_bottom(result.job.obj, result.job.pad_b, MU_OBJ_MAIN_DEFAULT);
         lv_img_set_src(result.job.obj, dsc);
         lv_obj_move_foreground(result.job.obj);
+    }
+}
+
+// Put every image asked for so far on its object before returning, for a screen that must be
+// complete when it first shows. Gives up after timeout_ms; the rest then lands on later ticks.
+int image_async_wait(const uint32_t timeout_ms) {
+    const uint32_t start = SDL_GetTicks();
+    for (;;) {
+        pthread_mutex_lock(&image_lock);
+        const int pending = image_job_count > 0 || image_job_busy;
+        pthread_mutex_unlock(&image_lock);
+
+        // Read before the tick, so a result finished in between is still picked up here.
+        image_async_tick();
+        if (!pending) return 1;
+        if (SDL_GetTicks() - start >= timeout_ms) return 0;
+        SDL_Delay(2);
     }
 }
 

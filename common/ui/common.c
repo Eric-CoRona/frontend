@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <common/config/kidmode.h>
 #include <common/ui/rich_text.h>
 #include <SDL2/SDL.h>
 #include <unistd.h>
@@ -1601,7 +1602,8 @@ int ui_common_progress_tick(void) {
                 snprintf(bright_value, sizeof(bright_value), "%d", current_brightness);
 
                 const char *bright_args[] = {DEV_SCRIPT "bright.sh", bright_value, NULL};
-                run_exec(bright_args, A_SIZE(bright_args), 0, 0, NULL, NULL);
+                // Kid mode: don't hold up the first button presses until the script is done.
+                run_exec(bright_args, A_SIZE(bright_args), kid_child_active(), 0, NULL, NULL);
             }
         }
 

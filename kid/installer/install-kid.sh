@@ -11,6 +11,7 @@
 #                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
 #                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot)
 #                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0,
+#                                 audio_ready=0 (menu doesn't wait for sound), chime=0,
 #                                 power/saver_type=1 if it is 0 (screensaver on)
 #                  /opt/muos/share/kid/screensaver.png (kid badge for the DVD-bounce screensaver)
 #                  /opt/muos/script/var/theme.sh   (kid shut-down/restart splash in SHOW_SPLASH;
@@ -311,7 +312,9 @@ put_plain() { cp "$1" "$2.kidnew" && mv -f "$2.kidnew" "$2"; }
 #   settings/network/boot=0            no Wi-Fi connection at boot (S02network.sh CONNECT_ON_BOOT)
 #   settings/general/startup=launcher  nothing resumes before the kid picker (frontend.sh)
 #   settings/advanced/random_theme=0   no random theme at shutdown (halt.sh), keeps the kid boot logo
-KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0"
+#   settings/advanced/audio_ready=0    the menu loads while the sound is being set up (about 1.5 s faster boot)
+#   settings/general/chime=0           no start-up chime
+KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0 settings/advanced/audio_ready=0 settings/general/chime=0"
 # Settings only switched on when they are off (0); another choice the parent made is kept.
 #   settings/power/saver_type=1        screensaver on (DVD bounce with the kid badge, share/kid/screensaver.png)
 KID_SETTINGS_IF_OFF="settings/power/saver_type=1"

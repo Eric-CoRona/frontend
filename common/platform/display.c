@@ -1351,7 +1351,8 @@ void display_finish_startup_transition(void) {
     for (int i = 0; i <= FADE_STEP; i++) {
         startup_splash_alpha = (uint8_t) (255 - 255 * i / FADE_STEP);
         display_composite_frame();
-        SDL_Delay(FADE_TIME / FADE_STEP);
+        // Kid mode: the display's own refresh sets the pace, so the fade takes half as long.
+        if (!kid_mode_active()) SDL_Delay(FADE_TIME / FADE_STEP);
     }
 
     SDL_DestroyTexture(startup_splash);

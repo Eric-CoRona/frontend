@@ -7,6 +7,7 @@ s = open(src, encoding="utf-8").read()
 LIMITS = r'''# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
 KID_CHILD() { return 1; }
 KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
+KID_SNAP_VOLUME() { printf "%s\n" "$1"; }
 KID_BOOT_VOLUME() { printf "20\n"; }
 [ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
 
@@ -66,6 +67,30 @@ if which == "audio":
 
 ''')
 
+    # A fade (sleep, wake, start) sets the volume itself, step by step. It holds the volume lock from
+    # its first step to its last, so an unplug can't lower the volume and turn the speaker on halfway
+    # through: KID_FIT waits for the fade, and a fade that starts after it sees the speaker limit.
+    edit('''VOLUME_RAMP() {
+''', '''VOLUME_RAMP() {
+	# Kid mode: one fade or volume change at a time (script/device/audio.sh takes the same lock)
+	if KID_CHILD; then
+		(
+			flock -x 8
+			KID_VOLUME_RAMP "$@"
+		) 8>"$MUOS_RUN_DIR/volume.lock"
+	else
+		KID_VOLUME_RAMP "$@"
+	fi
+}
+
+KID_VOLUME_RAMP() {
+''')
+    edit('''			[ -z "$TARGET" ] && TARGET=$(GET_SAVED_AUDIO_VOLUME)
+''', '''			[ -z "$TARGET" ] && TARGET=$(GET_SAVED_AUDIO_VOLUME)
+			# Kid mode: waking passes the volume from before the sleep, maybe set on headphones
+			TARGET=$(KID_SNAP_VOLUME "$TARGET")
+''')
+
 elif which == "device-audio":
     edit(r'''	[ "$VALUE" -gt "$MAX" ] && VALUE=$MAX
 
@@ -92,7 +117,15 @@ KID_FIT() {
 	KID_CHILD || return 0
 	STATE=$(GET_STATE)
 	CUR=${STATE% *}
-	[ -n "$CUR" ] || CUR=$(GET_SAVED_AUDIO_VOLUME)
+
+	# Faded out for sleep: the live volume is 0 and not what the child chose. Fit the saved one and
+	# leave the sound off; the fade in on waking applies the limit itself.
+	if [ -z "$STATE" ] || [ "${STATE#* }" = 1 ]; then
+		SET_SAVED_AUDIO_VOLUME "$(KID_SNAP_VOLUME "$(GET_SAVED_AUDIO_VOLUME)")"
+		SAVE_SINK_VOLUME
+		return
+	fi
+
 	SET_CURRENT "$(KID_SNAP_VOLUME "$CUR")" 0
 }
 

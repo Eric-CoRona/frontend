@@ -23,7 +23,8 @@ printf '#!/bin/sh\necho slot\n' >"$O/bin/fnv1a"
 cat >"$T/bin/wpctl" <<E
 #!/bin/sh
 case "\$1" in
-	get-volume) awk '{printf "Volume: %.2f\n", \$1/100}' $T/live ;;
+	get-volume) awk -v m="\$(cat $T/mute)" '{printf "Volume: %.2f%s\n", \$1/100, m == 1 ? " [MUTED]" : ""}' $T/live ;;
+	set-mute) echo "\$3" >$T/mute ;;
 	set-volume) echo "\$3" | tr -d % >$T/live; echo "vol \$3" >>$T/log ;;
 esac
 E
@@ -43,7 +44,7 @@ v device/board/name rg34xx-h; v device/audio/min 0; v device/audio/max 100; v de
 v config/boot/device_mode 0; v config/settings/advanced/incvolume 8; v config/settings/advanced/incbright 16
 v config/settings/general/audiosink 0; v config/settings/advanced/volume 0
 echo "Built-in Audio Stereo" >"$RUN/audio_builtin"; printf 'Built-in Audio Stereo\nUSB Audio\n' >"$RUN/audio_sinks"
-touch "$O/config/kidmode"; echo on >"$T/spk"
+touch "$O/config/kidmode"; echo on >"$T/spk"; echo 0 >"$T/mute"
 caps() { echo "$1" >"$O/share/kid/speaker_max"; echo "$2" >"$O/share/kid/speaker_max_shows"; }
 vol() { echo "$1" >"$T/live"; v config/settings/general/volume "$1"; }
 live() { cat "$T/live"; }
@@ -84,6 +85,21 @@ gpio hi; sleep 1; is "plug in: speaker off, volume kept" "$(cat "$T/spk") $(live
 A 100; is "headphones to full" "$(live)" 100
 : >"$T/log"; gpio lo; sleep 1; is "unplug: limit first, speaker second" "$(paste -sd, "$T/log")" "vol 40%,spk on"
 gpio hi; sleep 1; vol 30; gpio lo; sleep 1; is "unplug at 30 lands on a stop" "$(live)" 24
+
+# headphones out around a sleep: the fades run as suspend.sh runs them, given the volume from before
+loud() { awk '/^spk/ { on = $2 == "on" } /^vol/ { v = $2 + 0 } on && v > 40 { bad = 1 } END { print bad ? "loud" : "safe" }' "$T/log"; }
+now() { echo "$(loud) $(cat "$T/spk") $(live) $(cat "$T/v/config-settings-general-volume") $(cat "$T/mute")"; }
+asleep() { gpio hi; sleep 1; vol "$1"; : >"$T/log"; lib "VOLUME_RAMP down 0"; }
+asleep 100; gpio lo; sleep 1; is "unplug asleep: volume remembered, still silent" "$(now)" "safe on 0 40 1"
+lib "ENSURE_AUDIO_OUTPUT 0; VOLUME_RAMP up 100"; is "sensor first, then wake" "$(now)" "safe on 40 40 0"
+asleep 100; lib "ENSURE_AUDIO_OUTPUT 0; VOLUME_RAMP up 100"; gpio lo; sleep 1; is "wake first, then sensor" "$(now)" "safe on 40 40 0"
+asleep 100; lib "VOLUME_RAMP up 100 5 0.1" & sleep 0.6; gpio lo; wait $!; sleep 1.5; is "unplug during the fade in" "$(now)" "safe on 40 40 0"
+gpio hi; sleep 1; vol 100; : >"$T/log"; lib "VOLUME_RAMP down 0 5 0.1" & sleep 0.6; gpio lo; wait $!; sleep 1.5
+is "unplug during the fade out" "$(now)" "safe on 0 40 1"; lib "VOLUME_RAMP up 100"; is "and waking after it" "$(now)" "safe on 40 40 0"
+asleep 30; gpio lo; sleep 1; lib "VOLUME_RAMP up 30"; is "30 on headphones wakes at a stop" "$(now)" "safe on 24 24 0"
+asleep 0; gpio lo; sleep 1; lib "VOLUME_RAMP up 0"; is "silent before the sleep stays silent" "$(live) $(cat "$T/v/config-settings-general-volume")" "0 0"
+asleep 70; lib "VOLUME_RAMP up 70"; is "headphones stay in: volume comes back unchanged" "$(now)" "safe off 70 70 0"
+gpio lo; sleep 1
 gpio hi; sleep 1; touch "$R/tmp/kid_parent"; gpio lo; sleep 1; is "parent mode: unplug still turns the speaker on" "$(cat "$T/spk")" on
 kill $HP
 vol 40; A U; is "parent mode: no limit, stock step" "$(live)" 48

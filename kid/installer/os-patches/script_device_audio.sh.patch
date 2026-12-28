@@ -9,7 +9,7 @@
  }
  
  SET_CURRENT() {
-@@ -64,9 +64,42 @@
+@@ -64,9 +64,50 @@
  		MUTED=1
  	fi
  
@@ -29,7 +29,15 @@
 +	KID_CHILD || return 0
 +	STATE=$(GET_STATE)
 +	CUR=${STATE% *}
-+	[ -n "$CUR" ] || CUR=$(GET_SAVED_AUDIO_VOLUME)
++
++	# Faded out for sleep: the live volume is 0 and not what the child chose. Fit the saved one and
++	# leave the sound off; the fade in on waking applies the limit itself.
++	if [ -z "$STATE" ] || [ "${STATE#* }" = 1 ]; then
++		SET_SAVED_AUDIO_VOLUME "$(KID_SNAP_VOLUME "$(GET_SAVED_AUDIO_VOLUME)")"
++		SAVE_SINK_VOLUME
++		return
++	fi
++
 +	SET_CURRENT "$(KID_SNAP_VOLUME "$CUR")" 0
 +}
 +
@@ -52,7 +60,7 @@
  VOL_INFO() {
  	STATE=$(GET_STATE)
  	V=${STATE% *}
-@@ -78,6 +111,8 @@
+@@ -78,6 +119,8 @@
  	U) STEP_CURRENT "$INC" ;;
  	D) STEP_CURRENT "-$INC" ;;
  	I) VOL_INFO ;;

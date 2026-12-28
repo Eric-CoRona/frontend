@@ -50,6 +50,17 @@
 #                                                        box art put back), switch removed
 #   sudo bash ~/muos-build/install-kid.sh --kidmode-off  only removes the switch
 #
+# Screen fix (its own option; a normal install never applies it, only says whether it is on):
+#   sudo bash ~/muos-build/install-kid.sh --screen60        RG34XX-H panel at 60 Hz instead of 106.6
+#   sudo bash ~/muos-build/install-kid.sh --restore-screen  undo it (--restore does this too)
+#   muOS 2606.0 asks for a pixel clock the display PLL can't make. --screen60 changes the same two
+#   device tree values as muOS 2612 (lcd_dclk_freq 27 -> 54, lcd_ht 840 -> 1679) and the checksum:
+#   5 bytes in the boot package, which sits in raw space before the first partition (sectors 32800
+#   to 35359). Only the exact 2606.0 boot package is ever changed. It is backed up to
+#   stock-backup/screen first, and read back from the card afterwards; if that doesn't match, the
+#   original is put back. It also sets device/config/screen/refresh from 59.968 to 60.004.
+#   (Don't use muOS 2612's own boot package file: it also changes the button poll-interval.)
+#
 # Profiles (one per child / SD card). Without --profile everything is as above (the first card).
 #   sudo bash ~/muos-build/install-kid.sh --profile lucy [--restore|--kidmode-off]
 #     staging   Downloads\kidmode-<profile>           (instead of Downloads\kidmode-2606)
@@ -85,8 +96,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--profile) [ $# -ge 2 ] || { echo "--profile needs a name" >&2; exit 2; }; PROFILE=$2; shift 2 ;;
 		--profile=*) PROFILE=${1#--profile=}; shift ;;
-		install | --restore | --kidmode-off) MODE=$1; shift ;;
-		*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off]" >&2; exit 2 ;;
+		install | --restore | --kidmode-off | --screen60 | --restore-screen) MODE=$1; shift ;;
+		*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off|--screen60|--restore-screen]" >&2; exit 2 ;;
 	esac
 done
 case "$PROFILE" in
@@ -166,8 +177,8 @@ card() { case "$1" in os/*) printf '%s' "$MNT/opt/muos/${1#os/}" ;; *) printf '%
 stock() { case "$1" in os/*) printf '%s' "$OS_STOCK_REF/${1#os/}" ;; *) printf '%s' "$STOCK_REF/$1" ;; esac; }
 
 case "$MODE" in
-	install|--restore|--kidmode-off) ;;
-	*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off]" >&2; exit 2 ;;
+	install|--restore|--kidmode-off|--screen60|--restore-screen) ;;
+	*) echo "usage: sudo bash $0 [--profile NAME] [--restore|--kidmode-off|--screen60|--restore-screen]" >&2; exit 2 ;;
 esac
 [ -z "$PROFILE" ] || echo "Profile: $PROFILE (staging $STAGE_NAME, backups $PROFILE_DIR)"
 
@@ -313,6 +324,175 @@ set_setting() { # <key> <value>: rewrite the one-line setting, keeping its owner
 	mv -f "$f.kidnew" "$f"
 }
 
+# --- screen fix: RG34XX-H panel at 60 Hz (see the top of this file) ---------------
+SCREEN_ORIG=a124aec8478e8d0e7f7fe9590a0d96b879e54d21c6c6d96989f94d8b8ac5567c # 2606.0 boot package
+SCREEN_60HZ=bf4d9d800281a49f30a307880b547d2499c9d691c0996d9010b05b0b2fb41271 # the same, 5 bytes changed
+SCREEN_BYTES=1310720
+SCREEN_BAK="$BACKUP/screen/boot-package-2606.bin"
+SCREEN_CFG="$MNT/opt/muos/device/config/screen/refresh"
+SCREEN_CFG_BAK="$BACKUP/config/device-screen-refresh"
+# Sectors 32800-35359 in 4 KiB blocks. Read past the PC's cache, so a check sees the card itself.
+screen_read() { # <output file>
+	dd if="$DISK" of="$1" bs=4096 skip=4100 count=320 iflag=direct status=none && [ "$(stat -c %s "$1")" = "$SCREEN_BYTES" ]
+}
+screen_patch() { # <file>: the checksum (2 bytes), lcd_dclk_freq (1) and lcd_ht (2), as offset:octal value
+	local b
+	for b in 22:072 23:242 1226167:066 1226278:006 1226279:217; do
+		printf "\\${b#*:}" | dd of="$1" bs=1 seek="${b%%:*}" conv=notrunc status=none || return 1
+	done
+}
+# SCREEN_STATE: original, 60hz, partial (an interrupted write: only our 5 bytes differ), unknown,
+# or unreadable. Changes nothing.
+screen_check() {
+	local t
+	SCREEN_STATE=unreadable
+	[ -n "${DISK:-}" ] || return 0
+	t=$(mktemp)
+	if screen_read "$t"; then
+		case "$(sha "$t")" in
+			"$SCREEN_ORIG") SCREEN_STATE=original ;;
+			"$SCREEN_60HZ") SCREEN_STATE=60hz ;;
+			*)
+				SCREEN_STATE=unknown
+				if screen_patch "$t" && [ "$(sha "$t")" = "$SCREEN_60HZ" ]; then SCREEN_STATE=partial; fi
+				;;
+		esac
+	fi
+	rm -f "$t"
+}
+screen_write() { # <file> <state it must read back as>
+	dd if="$1" of="$DISK" bs=4096 seek=4100 conv=notrunc,fsync status=none || true
+	sync
+	screen_check
+	[ "$SCREEN_STATE" = "$2" ]
+}
+screen_put_back() { # the original from the PC backup, checked; up to 3 tries
+	local n
+	[ "$(sha "$SCREEN_BAK")" = "$SCREEN_ORIG" ] || { echo "The boot package backup is missing or wrong: $SCREEN_BAK" >&2; return 1; }
+	for n in 1 2 3; do screen_write "$SCREEN_BAK" original && return 0; done
+	echo "THE CARD'S BOOT PACKAGE IS DAMAGED and could not be put back; the console may not start from this card." >&2
+	echo "Leave the card in the reader and run --restore-screen again. If that refuses, write the original by hand:" >&2
+	echo "  sudo dd if='$SCREEN_BAK' of=$DISK bs=4096 seek=4100 conv=notrunc,fsync" >&2
+	return 1
+}
+screen_cfg_put() { # <file>: replace the refresh setting, keeping its owner and mode
+	cp "$1" "$SCREEN_CFG.kidnew"
+	chown --reference="$SCREEN_CFG" "$SCREEN_CFG.kidnew"
+	chmod --reference="$SCREEN_CFG" "$SCREEN_CFG.kidnew"
+	mv -f "$SCREEN_CFG.kidnew" "$SCREEN_CFG"
+}
+# Can the fix be undone? Checked before --restore and --restore-screen change anything.
+screen_can_restore() {
+	case "$SCREEN_STATE" in 60hz | partial) ;; *) return 0 ;; esac
+	[ "$(sha "$SCREEN_BAK")" = "$SCREEN_ORIG" ] || { echo "The screen fix is on but there is no good backup in $SCREEN_BAK. Nothing changed." >&2; return 1; }
+}
+screen_restore() {
+	local cur
+	case "$SCREEN_STATE" in
+		original) echo "Screen fix: not on, boot package already original" ;;
+		60hz | partial)
+			screen_put_back || return 1
+			echo "Restored the original boot package (screen fix off)"
+			;;
+		*) echo "Screen fix: boot package $SCREEN_STATE, left alone" ;;
+	esac
+	cur=$(cat "$SCREEN_CFG" 2>/dev/null || true)
+	if [ "$cur" = 60.004 ] && [ -f "$SCREEN_CFG_BAK" ]; then
+		screen_cfg_put "$SCREEN_CFG_BAK"
+		[ "$(sha "$SCREEN_CFG")" = "$(sha "$SCREEN_CFG_BAK")" ] || { echo "MISMATCH restoring screen/refresh" >&2; return 1; }
+		echo "Restored screen/refresh to $(cat "$SCREEN_CFG")"
+	elif [ "$cur" = 60.004 ]; then
+		echo "screen/refresh is 60.004 but there is no backup of it, left alone"
+	fi
+	return 0
+}
+screen_report() {
+	case "$SCREEN_STATE" in
+		60hz) echo "Screen fix (60 Hz): ON (screen/refresh $(cat "$SCREEN_CFG" 2>/dev/null || echo missing))" ;;
+		original) echo "Screen fix (60 Hz): off" ;;
+		partial) echo "WARNING: the screen fix is only half written. Run this script with --restore-screen before using the card." >&2 ;;
+		*) echo "Screen fix (60 Hz): can't tell (boot package $SCREEN_STATE), left alone" ;;
+	esac
+}
+
+if [ "$MODE" = "--screen60" ]; then
+	screen_check
+	case "$SCREEN_STATE" in
+		original)
+			for d in "$BACKUP" "$WIN_BACKUP"; do
+				b="$d/screen/boot-package-2606.bin"
+				if [ "$(sha "$b")" != "$SCREEN_ORIG" ]; then
+					mkdir -p "$d/screen"
+					screen_read "$b" || true
+				fi
+				[ "$(sha "$b")" = "$SCREEN_ORIG" ] || { echo "Backup of the boot package did not verify ($b). Stopping, nothing changed." >&2; exit 1; }
+			done
+			echo "Original boot package is backed up on the PC"
+			t=$(mktemp)
+			cp "$SCREEN_BAK" "$t"
+			screen_patch "$t" || true
+			[ "$(sha "$t")" = "$SCREEN_60HZ" ] || { rm -f "$t"; echo "The patched boot package has the wrong hash. Stopping, nothing changed." >&2; exit 1; }
+			if screen_write "$t" 60hz; then
+				rm -f "$t"
+				echo "Installed the screen fix, read back and VERIFIED"
+			else
+				rm -f "$t"
+				echo "The screen fix did not verify after writing (boot package $SCREEN_STATE). Putting the original back." >&2
+				if [ "$SCREEN_STATE" = original ] || screen_put_back; then
+					echo "The original boot package is on the card and VERIFIED. The screen fix is off." >&2
+				fi
+				exit 1
+			fi
+			;;
+		60hz) echo "The screen fix is already on the card" ;;
+		partial)
+			echo "The screen fix is only half written on this card. Run --restore-screen first. Nothing changed." >&2
+			exit 1
+			;;
+		*)
+			echo "The card's boot package is not the muOS 2606.0 one ($SCREEN_STATE). Stopping, nothing changed." >&2
+			exit 1
+			;;
+	esac
+	cur=$(cat "$SCREEN_CFG" 2>/dev/null || true)
+	case "$cur" in
+		59.968)
+			for b in "$SCREEN_CFG_BAK" "$WIN_BACKUP/config/device-screen-refresh"; do
+				mkdir -p "$(dirname "$b")"
+				cp "$SCREEN_CFG" "$b"
+				[ "$(sha "$b")" = "$(sha "$SCREEN_CFG")" ] || { echo "Backup of screen/refresh did not verify; it stays at 59.968." >&2; exit 1; }
+			done
+			t=$(mktemp)
+			echo 60.004 >"$t"
+			screen_cfg_put "$t"
+			rm -f "$t"
+			[ "$(cat "$SCREEN_CFG")" = 60.004 ] || { echo "MISMATCH screen/refresh" >&2; exit 1; }
+			echo "Set screen/refresh = 60.004 (was 59.968, backed up)"
+			;;
+		60.004) echo "screen/refresh is already 60.004" ;;
+		*) echo "screen/refresh is '${cur:-missing}', not 59.968; left alone" ;;
+	esac
+	chown -R "${SUDO_USER:-root}": "$BACKUP"
+	sync
+	screen_report
+	exit 0
+fi
+
+if [ "$MODE" = "--restore-screen" ]; then
+	screen_check
+	case "$SCREEN_STATE" in
+		unknown | unreadable)
+			echo "The card's boot package is not one this script knows ($SCREEN_STATE). Stopping, nothing changed." >&2
+			exit 1
+			;;
+	esac
+	screen_can_restore || exit 1
+	screen_restore || exit 1
+	sync
+	screen_report
+	exit 0
+fi
+
 if [ "$MODE" = "--kidmode-off" ]; then
 	rm -f "$CFG/kidmode"
 	echo "Kid mode switch removed."
@@ -330,6 +510,8 @@ if [ "$MODE" = "--restore" ]; then
 		[ -f "$BACKUP/bootlogo.bmp" ] || { echo "bootlogo.bmp is not a muOS logo and there is no backup. Nothing changed." >&2; exit 1; }
 		listed "$BACKUP/bootlogo.bmp" "$BOOTLOGO_STOCK" || { echo "Backup of bootlogo.bmp is not a known muOS logo. Nothing changed." >&2; exit 1; }
 	fi
+	screen_check
+	screen_can_restore || exit 1
 
 	for f in $FILES; do
 		if is_stock "$f"; then echo "$f: already stock"; continue; fi
@@ -393,6 +575,7 @@ if [ "$MODE" = "--restore" ]; then
 		fi
 	done
 	rm -f "$CFG/kidmode" "$CFG/kid_clock" "$CFG/kid_slide_perf" "$CFG/kid_palette"
+	screen_restore || exit 1
 	sync
 	echo "Back to stock: files and boot logo restored, kid extras removed, kid mode switch removed."
 	exit 0
@@ -691,5 +874,7 @@ done
 if [ -n "$PROFILE" ]; then
 	if [ "$(cat "$CFG/kid_palette" 2>/dev/null)" = "$PROFILE" ]; then echo "VERIFIED colour palette $PROFILE"; else echo "MISMATCH colour palette" >&2; OK=0; fi
 fi
+screen_check
+screen_report
 [ "$OK" = 1 ] || exit 1
 echo "All done. Now detach the reader: usbipd detach --busid <BUSID>"

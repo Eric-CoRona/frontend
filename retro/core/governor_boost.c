@@ -148,9 +148,9 @@ void governor_boost_gameplay_update(const double observed_fps, const double targ
 
     gameplay_miss_windows = 0;
 
-    // The boost can be undone from outside (waking from dim or sleep). If frames are still being
+    // Kid mode: the boost can be undone from outside (waking from dim or sleep). If frames are still being
     // missed, put it back instead of waiting for a stable spell that never comes.
-    if (missed) {
+    if (missed && kid_mode_active()) {
         char current[GOVERNOR_NAME_MAX];
         if (read_governor(current) == 0 && strcmp(current, "performance") != 0
             && set_scaling_governor("performance", 0) == 0) {

@@ -68,6 +68,11 @@ echo 0 >"$T/live"; v config/settings/general/volume 72; lib "VOLUME_RAMP up"; is
 is "start volume" "$(lib GET_BOOT_AUDIO_VOLUME)" 24
 vol 0; is "muted stays muted at start" "$(lib GET_BOOT_AUDIO_VOLUME)" 0
 
+vol 24; echo 0 >"$T/live"; echo 1 >"$T/mute"; A D
+is "volume down while falling asleep changes nothing" "$(live) $(cat "$T/v/config-settings-general-volume") $(cat "$T/mute")" "0 24 1"
+A U; is "volume up brings the sound back from there" "$(live) $(cat "$T/mute")" "32 0"
+vol 0; echo 1 >"$T/mute"; A U; is "volume up from silent" "$(live)" 8; echo 0 >"$T/mute"
+
 touch "$RUN/headphones"; vol 40
 is "headphones up" "$(walk U 8)" "50 60 70 80 90 100 100 100"
 vol 24; is "headphones down from 24" "$(walk D 4)" "20 10 0 0"
@@ -103,6 +108,13 @@ asleep 30; gpio lo; sleep 1; lib "VOLUME_RAMP up 30"; is "30 on headphones wakes
 asleep 0; gpio lo; sleep 1; lib "VOLUME_RAMP up 0"; is "silent before the sleep stays silent" "$(live) $(cat "$T/v/config-settings-general-volume")" "0 0"
 asleep 70; lib "VOLUME_RAMP up 70"; is "headphones stay in: volume comes back unchanged" "$(now)" "safe off 70 70 0"
 gpio lo; sleep 1
+caps 40 60; sleep 60 & S=$!
+vol 40; A KID_SHOW $S; is "show at 60: full stays full" "$(live)" 60
+gpio hi; sleep 1; A 100; : >"$T/log"; gpio lo; sleep 1; is "unplug in a show: show limit first, speaker second" "$(paste -sd, "$T/log")" "vol 60%,spk on"
+kill $S; wait $S 2>/dev/null; sleep 1; is "player crashed: volume comes down by itself" "$(live) $([ -e "$RUN/kid_show" ] && echo left)" "40 "
+sleep 60 & S=$!
+gpio hi; sleep 1; A KID_SHOW $S; vol 70; kill $S; wait $S 2>/dev/null; sleep 1; is "crash with headphones in: volume kept" "$(live)" 70
+gpio lo; sleep 1; caps 40 40
 gpio hi; sleep 1; touch "$R/tmp/kid_parent"; gpio lo; sleep 1; is "parent mode: unplug still turns the speaker on" "$(cat "$T/spk")" on
 kill $HP
 vol 40; A U; is "parent mode: no limit, stock step" "$(live)" 48

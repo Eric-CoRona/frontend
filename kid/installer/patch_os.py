@@ -106,6 +106,13 @@ elif which == "device-audio":
 	if KID_CHILD; then
 		KID_WAY=1
 		[ "$1" -lt 0 ] && KID_WAY=-1
+
+		# Faded out for sleep: 0 is not what the child chose, so don't count or save from there
+		if [ "$MUTED" = 1 ] && [ "$CUR" -eq 0 ]; then
+			CUR=$(GET_SAVED_AUDIO_VOLUME)
+			[ "$CUR" -gt 0 ] && [ "$KID_WAY" -lt 0 ] && return
+		fi
+
 		SET_CURRENT "$(KID_NEXT_VOLUME "$CUR" "$KID_WAY")" "$MUTED"
 		return
 	fi
@@ -141,10 +148,17 @@ KID_SET_SHOW() {
 	if [ "$1" -gt 0 ] 2>/dev/null; then printf "%s\n" "$1" >"$KID_SHOW"; else rm -f "$KID_SHOW"; fi
 	NEW_CAP=$(KID_SPEAKER_CAP) || NEW_CAP=0
 
-	{ [ "$OLD_CAP" -gt 0 ] && [ "$NEW_CAP" -gt 0 ] && [ "$OLD_CAP" -ne "$NEW_CAP" ]; } || return 0
+	[ "$NEW_CAP" -gt 0 ] || return 0
 	STATE=$(GET_STATE)
 	[ -n "$STATE" ] || return 0
 	CUR=${STATE% *}
+
+	# Same limit as before, or the player crashed and its limit is already gone: only bring it down
+	if [ "$OLD_CAP" -eq 0 ] || [ "$OLD_CAP" -eq "$NEW_CAP" ]; then
+		[ "$CUR" -le "$NEW_CAP" ] || SET_CURRENT "$NEW_CAP" 0
+		return 0
+	fi
+
 	STOP=$(((CUR * KID_VOLUME_STOPS + OLD_CAP / 2) / OLD_CAP))
 	SET_CURRENT $((NEW_CAP * STOP / KID_VOLUME_STOPS)) 0
 }
@@ -175,6 +189,22 @@ elif which == "headphone":
 	[ "$ON_BUILTIN" -eq 1 ] || return 0
 
 	if LOAD_SINK_VOLUME; then
+''')
+
+    edit('''		HP_PLUGGED_LEVEL=hi
+		LAST=""
+
+		while true; do
+''', '''		HP_PLUGGED_LEVEL=hi
+		LAST=""
+
+		while true; do
+			# Kid mode: the video player is gone without saying so (a crash). End the show for it, so
+			# the volume comes down to the limit for games and the home screen.
+			if KID_CHILD && [ -e "$KID_SHOW" ] && ! KID_SHOW_PLAYING; then
+				/opt/muos/script/device/audio.sh KID_SHOW 0 >/dev/null 2>&1
+			fi
+
 ''')
 
 elif which == "device-bright":

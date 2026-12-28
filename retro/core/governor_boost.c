@@ -217,7 +217,9 @@ void governor_boost_gameplay_idle(void) {
     // that it is paused, go back to the idle governor to save battery. Waking restores the normal one.
     if (idle_overridden) {
         idle_overridden = 0;
-        if (kid_mode_active() && file_exist(IDLE_STATE)) set_scaling_governor(config.settings.power.gov.idle, 0);
+        // The file stays behind holding 0 after waking, so its content matters and not just that it exists.
+        if (kid_mode_active() && file_exist(IDLE_STATE) && read_line_int_from(IDLE_STATE, 1) == 1)
+            set_scaling_governor(config.settings.power.gov.idle, 0);
     }
 }
 

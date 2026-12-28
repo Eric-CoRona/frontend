@@ -1122,7 +1122,13 @@ int main(const int argc, char *argv[]) {
             continue;
         }
         const uint64_t saver_start = perf_begin();
+        const uint64_t present_before_saver = display_present_serial();
         display_check_idle_saver();
+        if (display_present_serial() != present_before_saver) {
+            // The screensaver ran. Nothing redraws a paused menu by itself, so its last frame would stay on screen.
+            pause_menu_sync_input_mask();
+            lv_obj_invalidate(ui_screen);
+        }
         perf_end(perf_stage_service_saver, saver_start);
         const uint64_t controls_start = perf_begin();
         hotkeys_volume_bright_task();

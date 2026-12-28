@@ -9,7 +9,7 @@ WIN=${KID_WIN_HOME:-$(for d in /mnt/c/Users/*/; do [ -d "${d}Downloads/kidmode-2
 THEO="$WIN/Downloads/kidmode-2606"
 ST=~/muos-image/stock-frontend/frontend
 STB=~/muos-build/bookworm/root/bootres/bootlogo.bmp
-FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
+FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh os/script/device/audio.sh os/script/device/headphone.sh os/script/device/bright.sh"
 BOXD="MUOS/info/catalogue/Nintendo Game Boy Advance/box"
 
 T=/tmp/kidprof; rm -rf $T; mkdir -p $T/win/Downloads

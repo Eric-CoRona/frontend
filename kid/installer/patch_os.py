@@ -3,17 +3,33 @@ import sys
 which, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(src, encoding="utf-8").read()
 
+# Loads the kid limits (kid/limits.sh). Without them, or without kid mode, the script behaves as stock.
+LIMITS = r'''# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
+KID_CHILD() { return 1; }
+KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
+KID_BOOT_VOLUME() { printf "20\n"; }
+[ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
+
+'''
+
+
+def edit(old, new):
+    global s
+    assert s.count(old) == 1, (which, old)
+    s = s.replace(old, new)
+
+
 if which == "audio":
     anchor = 'GET_BOOT_AUDIO_VOLUME() {\n\tcase "$(GET_VAR "config" "settings/advanced/volume")" in\n'
     assert s.count(anchor) == 1, "audio anchor"
     block = '''GET_BOOT_AUDIO_VOLUME() {
-\t# Kid mode (kid-mode install): start at 20% unless the device was muted (volume 0),
+\t# Kid mode (kid-mode install): start at the third stop unless the device was muted (volume 0),
 \t# in which case it stays muted. Parent mode (/tmp/kid_parent) uses the normal policy.
 \tif [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 \t\tif [ "$(GET_SAVED_AUDIO_VOLUME)" -eq 0 ] 2>/dev/null; then
 \t\t\tprintf "0\\n"
 \t\telse
-\t\t\tprintf "20\\n"
+\t\t\tKID_BOOT_VOLUME
 \t\tfi
 \t\treturn 0
 \tfi
@@ -25,11 +41,128 @@ if which == "audio":
     assert s.count(anchor2) == 1, "audio anchor2"
     s = s.replace(anchor2, '''LOAD_SINK_VOLUME() {
 	# Kid mode (kid-mode install): the kid boot volume wins over the level remembered for
-	# this output, so the device never comes up louder than 20% (or unmuted).
+	# this output, so the device never comes up louder than that (or unmuted).
 	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 		return 1
 	fi
 	NAME=$1
+''')
+    edit("GET_SAVED_AUDIO_VOLUME() {\n", LIMITS + "GET_SAVED_AUDIO_VOLUME() {\n")
+    # Everything that restores or ramps to the saved volume reads it here, so the limit holds there too
+    edit(r'''	[ "$SAVED_VOL" -gt "$MAX_VOL" ] && SAVED_VOL=$MAX_VOL
+
+	printf "%s\n" "$SAVED_VOL"
+''', r'''	[ "$SAVED_VOL" -gt "$MAX_VOL" ] && SAVED_VOL=$MAX_VOL
+
+	KID_LIMIT_VOLUME "$SAVED_VOL"
+''')
+    edit('''	for AUDIO_SWITCH in LINEOUT SPK; do
+''', '''	for AUDIO_SWITCH in LINEOUT SPK; do
+		# Kid mode: the speaker stays off while headphones are in (script/device/headphone.sh)
+		if [ "$AUDIO_SWITCH" = SPK ] && KID_CHILD && [ -e "$HEADPHONE_FLAG" ]; then
+			amixer -q -c "$AUDIO_CARD" sset SPK off 2>/dev/null
+			continue
+		fi
+
+''')
+
+elif which == "device-audio":
+    edit(r'''	[ "$VALUE" -gt "$MAX" ] && VALUE=$MAX
+
+	printf "%s\n" "$VALUE"
+''', r'''	[ "$VALUE" -gt "$MAX" ] && VALUE=$MAX
+
+	KID_LIMIT_VOLUME "$VALUE"
+''')
+    edit('''	SET_CURRENT $((CUR + $1)) "$MUTED"
+}
+''', r'''	# Kid mode: even stops up to the limit
+	if KID_CHILD; then
+		KID_WAY=1
+		[ "$1" -lt 0 ] && KID_WAY=-1
+		SET_CURRENT "$(KID_NEXT_VOLUME "$CUR" "$KID_WAY")" "$MUTED"
+		return
+	fi
+
+	SET_CURRENT $((CUR + $1)) "$MUTED"
+}
+
+# Kid mode: bring the volume down to a stop on the speaker (headphones just came out)
+KID_FIT() {
+	KID_CHILD || return 0
+	STATE=$(GET_STATE)
+	CUR=${STATE% *}
+	[ -n "$CUR" ] || CUR=$(GET_SAVED_AUDIO_VOLUME)
+	SET_CURRENT "$(KID_SNAP_VOLUME "$CUR")" 0
+}
+
+# Kid mode: a show starts (process number of the player) or ends (0). Shows can have their own
+# speaker limit; the volume keeps its place on the bar.
+KID_SET_SHOW() {
+	KID_CHILD || return 0
+	OLD_CAP=$(KID_SPEAKER_CAP) || OLD_CAP=0
+	if [ "$1" -gt 0 ] 2>/dev/null; then printf "%s\n" "$1" >"$KID_SHOW"; else rm -f "$KID_SHOW"; fi
+	NEW_CAP=$(KID_SPEAKER_CAP) || NEW_CAP=0
+
+	{ [ "$OLD_CAP" -gt 0 ] && [ "$NEW_CAP" -gt 0 ] && [ "$OLD_CAP" -ne "$NEW_CAP" ]; } || return 0
+	STATE=$(GET_STATE)
+	[ -n "$STATE" ] || return 0
+	CUR=${STATE% *}
+	STOP=$(((CUR * KID_VOLUME_STOPS + OLD_CAP / 2) / OLD_CAP))
+	SET_CURRENT $((NEW_CAP * STOP / KID_VOLUME_STOPS)) 0
+}
+''')
+    edit('''	I) VOL_INFO ;;
+''', '''	I) VOL_INFO ;;
+	KID_FIT) KID_FIT ;;
+	KID_SHOW) KID_SET_SHOW "${2:-0}" ;;
+''')
+
+elif which == "headphone":
+    edit('''	[ "$ON_BUILTIN" -eq 1 ] || return 0
+
+	if LOAD_SINK_VOLUME; then
+''', '''	# Kid mode (kid-mode install): the speaker is off while headphones are in. When they come out,
+	# the volume drops to the speaker limit first and the speaker comes back on after that, so it is
+	# never loud in between. At boot the start volume is already within the limit.
+	if [ -e /opt/muos/config/kidmode ]; then
+		if [ "$WANT" -eq 0 ]; then
+			[ "$FIRST" -eq 1 ] || /opt/muos/script/device/audio.sh KID_FIT >/dev/null 2>&1
+			amixer -q -c 0 sset SPK on >/dev/null 2>&1
+		elif KID_CHILD; then
+			amixer -q -c 0 sset SPK off >/dev/null 2>&1
+		fi
+		KID_CHILD && return 0
+	fi
+
+	[ "$ON_BUILTIN" -eq 1 ] || return 0
+
+	if LOAD_SINK_VOLUME; then
+''')
+
+elif which == "device-bright":
+    edit("BRIGHT_INFO() {\n", LIMITS + "BRIGHT_INFO() {\n")
+    edit('''case "$1" in
+	R)
+''', '''# Kid mode: only the kid levels are ever saved, so older ones move to the nearest. 0 (screen off)
+# and transient values (idle dimming) pass through. R keeps the dark levels instead of raising them.
+if KID_CHILD; then
+	case "$1" in
+		R)
+			SET_CURRENT "$(KID_NEAREST_BRIGHT "${CURR_BRIGHT:-128}")" 1
+			exit 0
+			;;
+		U | D)
+			SET_CURRENT "$(KID_NEXT_BRIGHT "${CURR_BRIGHT:-128}" "$1")"
+			exit 0
+			;;
+		*[!0-9]* | 0) ;;
+		*) [ "$TRANSIENT" -eq 1 ] || set -- "$(KID_NEAREST_BRIGHT "$1")" ;;
+	esac
+fi
+
+case "$1" in
+	R)
 ''')
 
 elif which == "bluetooth":
@@ -72,7 +205,7 @@ fi
     s = s.replace(anchor, block + anchor)
     anchor3 = "/opt/muos/script/init/S80pipewire.sh store\n"
     assert s.count(anchor3) == 1, "halt anchor3"
-    s = s.replace(anchor3, """# Kid mode (kid-mode install): put the live volume at the kid boot level (20%, or 0 when
+    s = s.replace(anchor3, """# Kid mode (kid-mode install): put the live volume at the kid boot level (or 0 when
 # muted) before the audio state is stored, so the next boot starts there before any sound.
 if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 	KID_VOL=$(GET_BOOT_AUDIO_VOLUME 2>/dev/null)

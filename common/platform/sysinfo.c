@@ -14,6 +14,7 @@
 #include <common/platform/device.h>
 #include <common/platform/sysinfo.h>
 #include <common/config/config.h>
+#include <common/config/kidmode.h>
 #include <common/storage/fileio.h>
 #include <common/base/strutil.h>
 
@@ -392,11 +393,15 @@ struct screen_dimension get_device_dimensions(void) {
 }
 
 int brightness_to_percent(const int val) {
+    if (kid_child_active()) return kid_bright_percent(val);
     if (device.screen.bright <= 0) return 0;
     return val * 100 / device.screen.bright;
 }
 
 int volume_to_percent(const int val) {
+    const int limit = kid_speaker_limit();
+    if (limit > 0) return val >= limit ? 100 : val * 100 / limit;
+
     const int max = config.settings.advanced.overdrive ? 200 : 100;
     return val * 100 / max;
 }

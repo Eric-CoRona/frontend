@@ -5,7 +5,12 @@
 #   ROOTFS (ext4)  /opt/muos/frontend/  lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn
 #                                       muhotkey (kid idle sleep) muxcharge (kid charging screen)
 #                                       muxmedia (Wasabi video player: kid controls and pause screen for Shows)
-#                  /opt/muos/script/var/audio.sh   (kid boot volume: 20%, or 0 if it was muted)
+#                  /opt/muos/script/var/audio.sh   (kid boot volume: third stop, or 0 if it was muted; limits)
+#                  /opt/muos/script/device/audio.sh, headphone.sh, bright.sh (kid volume stops and limit,
+#                                                   speaker off while headphones are in, kid brightness levels)
+#                  /opt/muos/share/kid/limits.sh   (the limits those scripts use)
+#                  /opt/muos/share/kid/speaker_max, speaker_max_shows (speaker limit in percent, one number
+#                                                   each: games and home screen, shows and movies)
 #                  /opt/muos/script/init/S75bluetooth.sh (Bluetooth stays off in kid mode)
 #                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
 #                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
@@ -132,7 +137,7 @@ BOOTLOGO_STOCK="$USER_HOME/muos-build/bootlogo-stock.sha256"
 MNT=/mnt/muos-root
 BOOTMNT=/mnt/muos-boot
 STOREMNT=/mnt/muos-store
-FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
+FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh os/script/device/audio.sh os/script/device/headphone.sh os/script/device/bright.sh"
 # Everything staged under share-kid/ (splash images and sound/*.wav), as paths relative to share/kid
 SHARE_FILES=$(cd "$NEW/share-kid" 2>/dev/null && find . -type f | sed 's|^\./||' | sort)
 BOX_REL="MUOS/info/catalogue/Nintendo Game Boy Advance/box"
@@ -620,6 +625,7 @@ for s in $SHARE_FILES; do
 	[ -e "$t" ] || continue
 	if [ "$(sha "$t")" = "$(sha "$NEW/share-kid/$s")" ]; then echo "share/kid/$s: already on the card"
 	elif listed "$t" "$PREVIOUS"; then echo "share/kid/$s: earlier kid-mode version"
+	elif [ "${s#speaker_max}" != "$s" ]; then echo "share/kid/$s: $(head -c 20 "$t") on the card, becomes $(cat "$NEW/share-kid/$s")"
 	else echo "share/kid/$s exists and is not ours. Stopping, nothing changed." >&2; exit 1
 	fi
 done

@@ -1,0 +1,22 @@
+--- a/opt/muos/script/device/headphone.sh
++++ b/opt/muos/script/device/headphone.sh
+@@ -22,6 +22,19 @@
+ 		rm -f "$HEADPHONE_FLAG"
+ 	fi
+ 
++	# Kid mode (kid-mode install): the speaker is off while headphones are in. When they come out,
++	# the volume drops to the speaker limit first and the speaker comes back on after that, so it is
++	# never loud in between. At boot the start volume is already within the limit.
++	if [ -e /opt/muos/config/kidmode ]; then
++		if [ "$WANT" -eq 0 ]; then
++			[ "$FIRST" -eq 1 ] || /opt/muos/script/device/audio.sh KID_FIT >/dev/null 2>&1
++			amixer -q -c 0 sset SPK on >/dev/null 2>&1
++		elif KID_CHILD; then
++			amixer -q -c 0 sset SPK off >/dev/null 2>&1
++		fi
++		KID_CHILD && return 0
++	fi
++
+ 	[ "$ON_BUILTIN" -eq 1 ] || return 0
+ 
+ 	if LOAD_SINK_VOLUME; then

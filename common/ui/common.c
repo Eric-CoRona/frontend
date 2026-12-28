@@ -25,6 +25,7 @@
 #include <common/storage/inotify.h>
 #include <common/display/language.h>
 #include <common/config/config.h>
+#include <common/config/kidmode.h>
 #include <common/display/theme.h>
 #include <common/platform/device.h>
 #include <common/platform/battery.h>
@@ -1510,6 +1511,10 @@ static void show_brightness_progress(void) {
 
 static void show_volume_progress(void) {
     if (!ui_common_check(0) || !progress_onscreen) return;
+
+    // In kid mode the same volume fills the bar differently on the speaker and on headphones, so draw it
+    // for the output in use now.
+    if (kid_child_active()) lv_bar_set_value(ui_bar_progress_volume, volume_to_percent(current_volume), LV_ANIM_OFF);
 
     progress_show(ui_pnl_progress_volume, ui_pnl_progress_brightness);
 }

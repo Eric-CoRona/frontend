@@ -1,16 +1,51 @@
 --- a/opt/muos/script/var/audio.sh
 +++ b/opt/muos/script/var/audio.sh
-@@ -94,6 +94,17 @@
+@@ -25,6 +25,12 @@
+ 	esac
+ 
+ 	for AUDIO_SWITCH in LINEOUT SPK; do
++		# Kid mode: the speaker stays off while headphones are in (script/device/headphone.sh)
++		if [ "$AUDIO_SWITCH" = SPK ] && KID_CHILD && [ -e "$HEADPHONE_FLAG" ]; then
++			amixer -q -c "$AUDIO_CARD" sset SPK off 2>/dev/null
++			continue
++		fi
++
+ 		AUDIO_STATE=$(amixer -c "$AUDIO_CARD" sget "$AUDIO_SWITCH" 2>/dev/null) || continue
+ 		[ -n "$AUDIO_STATE" ] || continue
+ 
+@@ -60,6 +66,12 @@
+ 	return 0
+ }
+ 
++# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
++KID_CHILD() { return 1; }
++KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
++KID_BOOT_VOLUME() { printf "20\n"; }
++[ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
++
+ GET_SAVED_AUDIO_VOLUME() {
+ 	SAVED_VOL=$(GET_VAR "config" "settings/general/volume")
+ 	MIN_VOL=$(GET_VAR "device" "audio/min")
+@@ -72,7 +84,7 @@
+ 	[ "$SAVED_VOL" -lt "$MIN_VOL" ] && SAVED_VOL=$MIN_VOL
+ 	[ "$SAVED_VOL" -gt "$MAX_VOL" ] && SAVED_VOL=$MAX_VOL
+ 
+-	printf "%s\n" "$SAVED_VOL"
++	KID_LIMIT_VOLUME "$SAVED_VOL"
+ }
+ 
+ SET_SAVED_AUDIO_VOLUME() {
+@@ -94,6 +106,17 @@
  }
  
  GET_BOOT_AUDIO_VOLUME() {
-+	# Kid mode (kid-mode install): start at 20% unless the device was muted (volume 0),
++	# Kid mode (kid-mode install): start at the third stop unless the device was muted (volume 0),
 +	# in which case it stays muted. Parent mode (/tmp/kid_parent) uses the normal policy.
 +	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 +		if [ "$(GET_SAVED_AUDIO_VOLUME)" -eq 0 ] 2>/dev/null; then
 +			printf "0\n"
 +		else
-+			printf "20\n"
++			KID_BOOT_VOLUME
 +		fi
 +		return 0
 +	fi
@@ -18,12 +53,12 @@
  	case "$(GET_VAR "config" "settings/advanced/volume")" in
  		1) printf "0\n" ;;
  		2) printf "35\n" ;;
-@@ -166,6 +177,11 @@
+@@ -166,6 +189,11 @@
  }
  
  LOAD_SINK_VOLUME() {
 +	# Kid mode (kid-mode install): the kid boot volume wins over the level remembered for
-+	# this output, so the device never comes up louder than 20% (or unmuted).
++	# this output, so the device never comes up louder than that (or unmuted).
 +	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 +		return 1
 +	fi

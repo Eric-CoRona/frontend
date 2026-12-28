@@ -96,6 +96,9 @@ asleep 100; lib "ENSURE_AUDIO_OUTPUT 0; VOLUME_RAMP up 100"; gpio lo; sleep 1; i
 asleep 100; lib "VOLUME_RAMP up 100 5 0.1" & sleep 0.6; gpio lo; wait $!; sleep 1.5; is "unplug during the fade in" "$(now)" "safe on 40 40 0"
 gpio hi; sleep 1; vol 100; : >"$T/log"; lib "VOLUME_RAMP down 0 5 0.1" & sleep 0.6; gpio lo; wait $!; sleep 1.5
 is "unplug during the fade out" "$(now)" "safe on 0 40 1"; lib "VOLUME_RAMP up 100"; is "and waking after it" "$(now)" "safe on 40 40 0"
+# dimmed: the sound is muted but the volume stays where it was
+gpio hi; sleep 1; vol 100; : >"$T/log"; echo 1 >"$T/mute"; gpio lo; sleep 1; echo 0 >"$T/mute"
+is "unplug while dimmed, then wake" "$(now)" "safe on 40 40 0"
 asleep 30; gpio lo; sleep 1; lib "VOLUME_RAMP up 30"; is "30 on headphones wakes at a stop" "$(now)" "safe on 24 24 0"
 asleep 0; gpio lo; sleep 1; lib "VOLUME_RAMP up 0"; is "silent before the sleep stays silent" "$(live) $(cat "$T/v/config-settings-general-volume")" "0 0"
 asleep 70; lib "VOLUME_RAMP up 70"; is "headphones stay in: volume comes back unchanged" "$(now)" "safe off 70 70 0"

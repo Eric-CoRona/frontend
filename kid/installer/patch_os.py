@@ -119,11 +119,14 @@ KID_FIT() {
 	STATE=$(GET_STATE)
 	CUR=${STATE% *}
 
-	# Faded out for sleep: the live volume is 0 and not what the child chose. Fit the saved one and
-	# leave the sound off; the fade in on waking applies the limit itself.
+	# Muted: the sound stays off and the saved volume is the one to fit. Asleep, the live volume is
+	# already 0 and the fade in on waking applies the limit. With the screen dimmed it is unchanged
+	# and waking only unmutes, so it has to come down here.
 	if [ -z "$STATE" ] || [ "${STATE#* }" = 1 ]; then
-		SET_SAVED_AUDIO_VOLUME "$(KID_SNAP_VOLUME "$(GET_SAVED_AUDIO_VOLUME)")"
+		FIT=$(KID_SNAP_VOLUME "$(GET_SAVED_AUDIO_VOLUME)")
+		SET_SAVED_AUDIO_VOLUME "$FIT"
 		SAVE_SINK_VOLUME
+		[ "${CUR:-0}" -le "$FIT" ] || wpctl set-volume @DEFAULT_AUDIO_SINK@ "$FIT%" >/dev/null 2>&1
 		return
 	fi
 

@@ -17,6 +17,8 @@
 #define GAMEPLAY_ENTER_WINDOWS 2
 #define GAMEPLAY_EXIT_WINDOWS  8
 
+#define GAMEPLAY_GUARD_INTERVAL_MS 250
+
 #define GAMEPLAY_CORE_PRESSURE_RATIO  0.75
 #define GAMEPLAY_CORE_PRESSURE_FRAMES 4
 
@@ -208,6 +210,31 @@ void governor_boost_gameplay_idle(void) {
 
     gameplay_boost_active = 0;
     governor_boost_end();
+}
+
+// Kid mode: a running game never stays on the idle governor, whoever set it. Two checks in a row must see it, so
+// that suspend, which sets it just before it freezes the game, is normally left alone.
+void governor_boost_gameplay_guard(const uint32_t now) {
+    static uint32_t next_check = 0;
+    static int seen = 0;
+
+    if (!kid_mode_active() || (int32_t) (now - next_check) < 0) return;
+    next_check = now + GAMEPLAY_GUARD_INTERVAL_MS;
+
+    const char *idle = config.settings.power.gov.idle;
+    char current[GOVERNOR_NAME_MAX];
+    if (read_governor(current) != 0 || strcmp(current, idle) != 0) {
+        seen = 0;
+        return;
+    }
+    if (++seen < 2) return;
+    seen = 0;
+
+    const char *wanted = gameplay_boost_active ? "performance" : *session_governor ? session_governor : device.cpu.dflt;
+    if (!*wanted || strcmp(wanted, idle) == 0) return;
+
+    if (set_scaling_governor(wanted, 0) == 0)
+        LOG_WARN(mux_module, "Governor boost: idle governor %s during play; back to %s", idle, wanted);
 }
 
 void governor_boost_shutdown(void) {

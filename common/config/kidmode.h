@@ -24,6 +24,10 @@
 #define KID_SRAM_FLUSH_SECONDS 10
 #define KID_IDLE_SLEEP_SECONDS 180
 
+// A game counts as being played for this long after a button changes. Pickles holds off dimming (and
+// the slow idle CPU speed that comes with it) meanwhile; the normal dim timer starts afterwards.
+#define KID_PLAY_ACTIVE_MS 10000
+
 // Lowest kid brightness: muOS's own safe minimum (bright.sh brings 0 back up to this).
 #define KID_MIN_BRIGHT 10
 

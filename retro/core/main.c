@@ -296,10 +296,32 @@ static int idle_saver_suppressed(void) {
     return !session_settings.idle_in_game && !pause_menu_is_active();
 }
 
+// Kid mode: true while buttons are being used. Only changes count, so a button stuck down in a bag does not keep
+// the screen on.
+static int kid_recently_played(void) {
+    static uint64_t last_mask = 0;
+    static uint32_t last_change = 0;
+    static int played = 0;
+
+    if (!kid_mode_active()) return 0;
+
+    const uint32_t now = SDL_GetTicks();
+    const uint64_t mask = mux_input_pressed_mask();
+    if (mask != last_mask) {
+        last_mask = mask;
+        last_change = now;
+        played = 1;
+    }
+    if (played && now - last_change >= KID_PLAY_ACTIVE_MS) played = 0;
+
+    return played;
+}
+
 static void idle_inhibit_publish(void) {
     static int published = 0;
 
-    const int inhibit = !session_settings.idle_in_game && !pause_menu_is_active();
+    const int recently_played = kid_recently_played();
+    const int inhibit = (!session_settings.idle_in_game || recently_played) && !pause_menu_is_active();
     if (inhibit == published) return;
 
     published = inhibit;
@@ -1251,6 +1273,7 @@ int main(const int argc, char *argv[]) {
         }
 
         if (run_gameplay) {
+            governor_boost_gameplay_guard(loop_now);
             audio_bridge_apply_pending_min_latency();
             environment_apply_pending_av_info();
 

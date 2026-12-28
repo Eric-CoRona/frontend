@@ -80,6 +80,7 @@
 #define WAKE_CPU_GOV RUN_PATH "wake_cpu_gov"
 
 #define IDLE_GAME_INHIBIT  RUN_PATH "idle_game_inhibit"
+#define INPUT_ACTIVITY     RUN_PATH "input_activity"
 #define IDLE_SLEEP_INHIBIT RUN_PATH "idle_sleep_inhibit"
 
 #define INPUT_TEST_ACTIVE   RUN_PATH "input_test"

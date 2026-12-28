@@ -296,6 +296,17 @@ static int idle_saver_suppressed(void) {
     return !session_settings.idle_in_game && !pause_menu_is_active();
 }
 
+// idle.sh holds off dimming while this counter moves. muinput used to write it on every press (#392), but that was
+// lost in a later cleanup, so the dim timer ran out in the middle of play.
+static void note_input_activity(const uint32_t now) {
+    static uint32_t counter = 0;
+    static uint32_t last_write = 0;
+
+    if (counter && now - last_write < 1000) return;
+    last_write = now;
+    write_text_to_file(INPUT_ACTIVITY, "w", INT, (int) ++counter);
+}
+
 // Kid mode: true while buttons are being used. Only changes count, so a button stuck down in a bag does not keep
 // the screen on.
 static int kid_recently_played(void) {
@@ -311,6 +322,7 @@ static int kid_recently_played(void) {
         last_mask = mask;
         last_change = now;
         played = 1;
+        note_input_activity(now);
     }
     if (played && now - last_change >= KID_PLAY_ACTIVE_MS) played = 0;
 

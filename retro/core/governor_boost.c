@@ -31,6 +31,7 @@ static int gameplay_boost_active = 0;
 static unsigned gameplay_miss_windows = 0;
 static unsigned gameplay_stable_windows = 0;
 static unsigned gameplay_pressure_frames = 0;
+static int idle_overridden = 0; // a running game replaced the idle governor
 
 static int read_governor(char out[GOVERNOR_NAME_MAX]) {
     out[0] = '\0';
@@ -76,6 +77,7 @@ static void replace_idle_governor(void) {
     if (!*wanted || strcmp(wanted, idle) == 0) return;
 
     LOG_WARN(mux_module, "Governor boost: found idle governor %s during a game; using %s", idle, wanted);
+    idle_overridden = 1;
     snprintf(saved_governor, sizeof(saved_governor), "%s", wanted);
 }
 
@@ -206,10 +208,17 @@ void governor_boost_gameplay_idle(void) {
     gameplay_stable_windows = 0;
     gameplay_pressure_frames = 0;
 
-    if (!gameplay_boost_active) return;
+    if (gameplay_boost_active) {
+        gameplay_boost_active = 0;
+        governor_boost_end();
+    }
 
-    gameplay_boost_active = 0;
-    governor_boost_end();
+    // Dimming slows the CPU a moment before it pauses the game, and the game may have undone that in between. Now
+    // that it is paused, go back to the idle governor to save battery. Waking restores the normal one.
+    if (idle_overridden) {
+        idle_overridden = 0;
+        if (kid_mode_active() && file_exist(IDLE_STATE)) set_scaling_governor(config.settings.power.gov.idle, 0);
+    }
 }
 
 // Kid mode: a running game never stays on the idle governor, whoever set it. Two checks in a row must see it, so
@@ -233,8 +242,9 @@ void governor_boost_gameplay_guard(const uint32_t now) {
     const char *wanted = gameplay_boost_active ? "performance" : *session_governor ? session_governor : device.cpu.dflt;
     if (!*wanted || strcmp(wanted, idle) == 0) return;
 
-    if (set_scaling_governor(wanted, 0) == 0)
-        LOG_WARN(mux_module, "Governor boost: idle governor %s during play; back to %s", idle, wanted);
+    if (set_scaling_governor(wanted, 0) != 0) return;
+    idle_overridden = 1;
+    LOG_WARN(mux_module, "Governor boost: idle governor %s during play; back to %s", idle, wanted);
 }
 
 void governor_boost_shutdown(void) {

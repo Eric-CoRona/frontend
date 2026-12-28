@@ -7,7 +7,6 @@ s = open(src, encoding="utf-8").read()
 LIMITS = r'''# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
 KID_CHILD() { return 1; }
 KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
-KID_SNAP_VOLUME() { printf "%s\n" "$1"; }
 KID_BOOT_VOLUME() { printf "20\n"; }
 [ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
 
@@ -48,7 +47,9 @@ if which == "audio":
 	fi
 	NAME=$1
 ''')
-    edit("GET_SAVED_AUDIO_VOLUME() {\n", LIMITS + "GET_SAVED_AUDIO_VOLUME() {\n")
+    boot = "KID_BOOT_VOLUME() {"
+    snap = 'KID_SNAP_VOLUME() { printf "%s\\n" "$1"; }\n'
+    edit("GET_SAVED_AUDIO_VOLUME() {\n", LIMITS.replace(boot, snap + boot) + "GET_SAVED_AUDIO_VOLUME() {\n")
     # Everything that restores or ramps to the saved volume reads it here, so the limit holds there too
     edit(r'''	[ "$SAVED_VOL" -gt "$MAX_VOL" ] && SAVED_VOL=$MAX_VOL
 

@@ -1,16 +1,52 @@
 --- a/opt/muos/script/var/audio.sh
 +++ b/opt/muos/script/var/audio.sh
-@@ -94,6 +94,17 @@
+@@ -25,6 +25,12 @@
+ 	esac
+ 
+ 	for AUDIO_SWITCH in LINEOUT SPK; do
++		# Kid mode: the speaker stays off while headphones are in (script/device/headphone.sh)
++		if [ "$AUDIO_SWITCH" = SPK ] && KID_CHILD && [ -e "$HEADPHONE_FLAG" ]; then
++			amixer -q -c "$AUDIO_CARD" sset SPK off 2>/dev/null
++			continue
++		fi
++
+ 		AUDIO_STATE=$(amixer -c "$AUDIO_CARD" sget "$AUDIO_SWITCH" 2>/dev/null) || continue
+ 		[ -n "$AUDIO_STATE" ] || continue
+ 
+@@ -60,6 +66,13 @@
+ 	return 0
+ }
+ 
++# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
++KID_CHILD() { return 1; }
++KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
++KID_SNAP_VOLUME() { printf "%s\n" "$1"; }
++KID_BOOT_VOLUME() { printf "20\n"; }
++[ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
++
+ GET_SAVED_AUDIO_VOLUME() {
+ 	SAVED_VOL=$(GET_VAR "config" "settings/general/volume")
+ 	MIN_VOL=$(GET_VAR "device" "audio/min")
+@@ -72,7 +85,7 @@
+ 	[ "$SAVED_VOL" -lt "$MIN_VOL" ] && SAVED_VOL=$MIN_VOL
+ 	[ "$SAVED_VOL" -gt "$MAX_VOL" ] && SAVED_VOL=$MAX_VOL
+ 
+-	printf "%s\n" "$SAVED_VOL"
++	KID_LIMIT_VOLUME "$SAVED_VOL"
+ }
+ 
+ SET_SAVED_AUDIO_VOLUME() {
+@@ -94,6 +107,17 @@
  }
  
  GET_BOOT_AUDIO_VOLUME() {
-+	# Kid mode (kid-mode install): start at 20% unless the device was muted (volume 0),
++	# Kid mode (kid-mode install): start at the third stop unless the device was muted (volume 0),
 +	# in which case it stays muted. Parent mode (/tmp/kid_parent) uses the normal policy.
 +	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 +		if [ "$(GET_SAVED_AUDIO_VOLUME)" -eq 0 ] 2>/dev/null; then
 +			printf "0\n"
 +		else
-+			printf "20\n"
++			KID_BOOT_VOLUME
 +		fi
 +		return 0
 +	fi
@@ -18,15 +54,43 @@
  	case "$(GET_VAR "config" "settings/advanced/volume")" in
  		1) printf "0\n" ;;
  		2) printf "35\n" ;;
-@@ -166,6 +177,11 @@
+@@ -166,6 +190,11 @@
  }
  
  LOAD_SINK_VOLUME() {
 +	# Kid mode (kid-mode install): the kid boot volume wins over the level remembered for
-+	# this output, so the device never comes up louder than 20% (or unmuted).
++	# this output, so the device never comes up louder than that (or unmuted).
 +	if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 +		return 1
 +	fi
  	NAME=$1
  	[ -n "$NAME" ] || NAME=$(CURRENT_SINK_NAME)
  	NAME=$(OUTPUT_VOLUME_NAME "$NAME")
+@@ -196,6 +225,18 @@
+ }
+ 
+ VOLUME_RAMP() {
++	# Kid mode: one fade or volume change at a time (script/device/audio.sh takes the same lock)
++	if KID_CHILD; then
++		(
++			flock -x 8
++			KID_VOLUME_RAMP "$@"
++		) 8>"$MUOS_RUN_DIR/volume.lock"
++	else
++		KID_VOLUME_RAMP "$@"
++	fi
++}
++
++KID_VOLUME_RAMP() {
+ 	DIR="${1:-}"
+ 	TARGET="${2:-}"
+ 	STEP="${3:-5}"
+@@ -224,6 +265,8 @@
+ 	case "$DIR" in
+ 		up)
+ 			[ -z "$TARGET" ] && TARGET=$(GET_SAVED_AUDIO_VOLUME)
++			# Kid mode: waking passes the volume from before the sleep, maybe set on headphones
++			TARGET=$(KID_SNAP_VOLUME "$TARGET")
+ 			[ "$CUR_PCT" -gt "$TARGET" ] && CUR_PCT="$TARGET"
+ 			wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1
+ 

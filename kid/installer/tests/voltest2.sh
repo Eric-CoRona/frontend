@@ -25,6 +25,8 @@ GET_VAR() {
 SET_VAR() { [ "\$2" = settings/general/volume ] && printf '%s' "\$3" >"$T/saved"; }
 wpctl() { echo "wpctl \$*" >>"$T/log"; }
 LOG_INFO() { :; }
+KID_LIMIT_VOLUME() { echo "\$1"; }
+KID_BOOT_VOLUME() { echo 24; }
 OUTPUT_VOLUME_NAME() { echo speaker; }
 CURRENT_SINK_NAME() { echo speaker; }
 AUDIO_SINK_SLOT() { echo slot1; }
@@ -46,7 +48,7 @@ case_() { # <kid yes|no> <parent yes|no> <saved> <per-output level>
 		"$1" "$2" "$3" "$4" "$H" "$(cat "$T/rc")" "$(cat "$T/saved")"
 }
 
-case_ yes no 45 45    # kid: live volume set to 20 before store; per-output 45 not restored
+case_ yes no 45 45    # kid: live volume set to 24 before store; per-output 45 not restored
 case_ yes no 0 45     # kid muted: live volume 0; per-output 45 must not unmute it
 case_ yes yes 45 60   # parent mode: normal behaviour
 case_ no no 45 60     # not kid: normal behaviour

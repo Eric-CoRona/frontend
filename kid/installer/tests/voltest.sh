@@ -11,6 +11,8 @@ GET_VAR() {
 		audio/max) echo 100 ;;
 	esac
 }
+KID_LIMIT_VOLUME() { echo "$1"; } # the limit itself is tested in limitstest.sh
+KID_BOOT_VOLUME() { echo 24; }
 awk 'index($0, "GET_SAVED_AUDIO_VOLUME() {") == 1 || index($0, "GET_BOOT_AUDIO_VOLUME() {") == 1 { on = 1 }
 	on { print }
 	on && $0 == "}" { on = 0 }' "$A" |

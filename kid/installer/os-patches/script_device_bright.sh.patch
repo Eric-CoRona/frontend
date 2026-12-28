@@ -1,0 +1,39 @@
+--- a/opt/muos/script/device/bright.sh
++++ b/opt/muos/script/device/bright.sh
+@@ -111,6 +111,12 @@
+ 	fi
+ }
+ 
++# Kid mode (kid-mode install): volume and brightness limits, see share/kid/limits.sh
++KID_CHILD() { return 1; }
++KID_LIMIT_VOLUME() { printf "%s\n" "$1"; }
++KID_BOOT_VOLUME() { printf "20\n"; }
++[ -r /opt/muos/share/kid/limits.sh ] && . /opt/muos/share/kid/limits.sh
++
+ BRIGHT_INFO() {
+ 	V=$1
+ 	[ "$MAX_BRIGHT" -le 0 ] && printf "%s (0%%)\n" "$V" && return
+@@ -118,6 +124,23 @@
+ 	printf "%s (%s%%)\n" "$V" "$PCT"
+ }
+ 
++# Kid mode: only the kid levels are ever saved, so older ones move to the nearest. 0 (screen off)
++# and transient values (idle dimming) pass through. R keeps the dark levels instead of raising them.
++if KID_CHILD; then
++	case "$1" in
++		R)
++			SET_CURRENT "$(KID_NEAREST_BRIGHT "${CURR_BRIGHT:-128}")" 1
++			exit 0
++			;;
++		U | D)
++			SET_CURRENT "$(KID_NEXT_BRIGHT "${CURR_BRIGHT:-128}" "$1")"
++			exit 0
++			;;
++		*[!0-9]* | 0) ;;
++		*) [ "$TRANSIENT" -eq 1 ] || set -- "$(KID_NEAREST_BRIGHT "$1")" ;;
++	esac
++fi
++
+ case "$1" in
+ 	R)
+ 		[ "$CURR_BRIGHT" -le "$SAFE_BRIGHT" ] && CURR_BRIGHT=$((CURR_BRIGHT + SAFE_BRIGHT + (INC_BRIGHT * 2)))

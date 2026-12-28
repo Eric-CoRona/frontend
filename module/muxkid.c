@@ -16,6 +16,7 @@
 #define KID_SCAN_DEPTH 3
 #define KID_IDX_FILE   "/tmp/kid_idx"
 #define KID_PARENT_MS  3000
+#define KID_READY_MS   2500 // longest wait for the covers before the carousel shows
 #define KID_GBA_CAT    "Nintendo Game Boy Advance"
 #define KID_BAT_POLL_MS   5000
 #define KID_VIEW_FILE     "/tmp/kid_view" // level, shows index, episode index, open show folder
@@ -31,7 +32,8 @@ typedef struct {
     char path[PATH_MAX];
     char name[256];
     int kind;      // kid_kind
-    int art_known; // cover size looked up yet?
+    int art_known; // cover looked up yet?
+    char *art;     // cover file (NULL = no cover)
     int art_w;     // cover size at the middle tile's scale (0 = no cover)
     int art_h;
 } kid_game;
@@ -202,6 +204,8 @@ static kid_game *kid_add_item(const char *path, const char *name, const int kind
     snprintf(g->name, sizeof(g->name), "%s", name);
     g->kind = kind;
     g->art_known = 0;
+    free(g->art); // left from an earlier scan of another list
+    g->art = NULL;
     g->art_w = g->art_h = 0;
     return g;
 }
@@ -484,12 +488,16 @@ static void zoom_fix_arm(void) {
     if (zoom_timer) lv_timer_resume(zoom_timer);
 }
 
-static void zoom_fix_task(lv_timer_t *timer) {
-    if (slide_running) return;
+static void zoom_fix_now(void) {
     for (int i = 0; i < slot_count; i++) {
         const int zoom = tile_zoom(i, lv_obj_get_width(tile[i]));
         if (lv_img_get_zoom(tile_img[i]) != zoom) lv_img_set_zoom(tile_img[i], (uint16_t) zoom);
     }
+}
+
+static void zoom_fix_task(lv_timer_t *timer) {
+    if (slide_running) return;
+    zoom_fix_now();
     if (--zoom_fix_left <= 0) lv_timer_pause(timer);
 }
 
@@ -507,6 +515,26 @@ static void slot_target(const int slot, const int game) {
         tgt_w[slot] = g->art_w * k / 1000 + 2 * KID_BORDER_SIDE;
         tgt_h[slot] = g->art_h * k / 1000 + 2 * KID_BORDER_SIDE;
     }
+}
+
+// Finds a game's cover and its size, once: the card can be slow, and every move asks again.
+static void find_art(kid_game *g) {
+    if (g->art_known) return;
+    g->art_known = 1;
+
+    char art[PATH_MAX];
+    if (!box_art_path(g, art, sizeof(art))) return;
+    g->art = strdup(art);
+
+    int iw = 0, ih = 0;
+    if (g->art && png_size(art, &iw, &ih)) cover_fit(iw, ih, &g->art_w, &g->art_h);
+}
+
+// Looks up the covers a few moves either way of the current game before they are needed.
+#define KID_ART_AHEAD 6
+static void find_art_nearby(void) {
+    for (int i = -KID_ART_AHEAD; i <= KID_ART_AHEAD && game_count > 0; i++)
+        find_art(&games[wrap_index(current_game + i)]);
 }
 
 static void fill_tile(const int slot, const int index) {
@@ -528,26 +556,18 @@ static void fill_tile(const int slot, const int index) {
     lv_obj_set_width(tile_lbl[slot], tile_w[slot] - 24);
 
     kid_game *g = &games[index];
-    char art[PATH_MAX];
-    const int has_art = box_art_path(g, art, sizeof(art));
-
-    if (!g->art_known) {
-        int iw = 0, ih = 0;
-        g->art_known = 1;
-        g->art_w = g->art_h = 0;
-        if (has_art && png_size(art, &iw, &ih)) cover_fit(iw, ih, &g->art_w, &g->art_h);
-    }
+    find_art(g);
     slot_target(slot, index);
 
     if (tile_game[slot] == index) return;
     tile_game[slot] = index;
 
-    if (has_art) {
+    if (g->art) {
         lv_obj_add_flag(tile_lbl[slot], LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(tile_img[slot], LV_OBJ_FLAG_HIDDEN);
 
         const struct image_settings settings = {
-            art, LV_ALIGN_CENTER, (int16_t) (tile_w[slot_cur] - 2 * KID_BORDER_CUR),
+            g->art, LV_ALIGN_CENTER, (int16_t) (tile_w[slot_cur] - 2 * KID_BORDER_CUR),
             (int16_t) (tile_h[slot_cur] - 2 * KID_BORDER_CUR), 0, 0, 0, 0
         };
         update_image(tile_img[slot], settings);
@@ -580,7 +600,10 @@ static void refresh_carousel(void) {
         return;
     }
 
-    for (int s = 0; s < slot_count; s++) fill_tile(s, wrap_index(current_game + s - slot_cur));
+    // Middle first, so its cover is also the first to load.
+    static const int fill_order[] = {slot_cur, slot_prev, slot_next, slot_far_prev, slot_far_next};
+    for (size_t i = 0; i < A_SIZE(fill_order); i++)
+        fill_tile(fill_order[i], wrap_index(current_game + fill_order[i] - slot_cur));
 
     // Outside a slide, put each frame straight at its cover's shape.
     if (!slide_running) {
@@ -1673,6 +1696,15 @@ int muxkid_main(void) {
     }
     kid_battery_task(NULL);
 
+    // Do the slow card reads now, while the boot logo is still up, so the carousel appears
+    // complete and answers the first press. Must come before init_timer, which draws the
+    // first frame: muOS starts its background jobs on that.
+    find_art_nearby();
+    ui_common_progress_tick();
+    if (!image_async_wait(KID_READY_MS)) LOG_WARN(mux_module, "Covers not all loaded after %d ms", KID_READY_MS);
+    lv_obj_update_layout(ui_screen); // the zoom comes from the tiles' real widths
+    zoom_fix_now();
+
     init_timer(ui_gen_refresh_task, NULL);
 
     mux_input_options input_opts = {
@@ -1724,6 +1756,7 @@ int muxkid_main(void) {
     move_dir = 0;
     chain_count = 0;
 
+    for (int i = 0; games && i < KID_MAX_GAMES; i++) free(games[i].art);
     free(games);
     games = NULL;
     game_count = 0;

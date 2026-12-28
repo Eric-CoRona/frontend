@@ -868,6 +868,10 @@ static void print_help(const char *program) {
     printf("Usage: %s [--live] [--history] [--title TITLE] [--link-file FILE] [URI]\n", program);
 }
 
+static void kid_show_ended(void) {
+    kid_show_playing(0);
+}
+
 int main(const int argc, char **argv) {
     setlocale(LC_CTYPE, "");
 
@@ -884,6 +888,11 @@ int main(const int argc, char **argv) {
     load_config(&config);
     wasabi_session_load_defaults();
     init_module("muxmedia");
+    // Before the volume bar reads the current level. Undone at every normal exit; the scripts notice a crash.
+    if (kid_child_active()) {
+        kid_show_playing(1);
+        atexit(kid_show_ended);
+    }
     if (video_state_init() < 0) LOG_WARN(mux_module, "Video state storage is unavailable");
 
     const char *uri = NULL;

@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <common/config/kidmode.h>
 #include <common/ui/rich_text.h>
 #include <SDL2/SDL.h>
 #include <unistd.h>
@@ -25,6 +26,7 @@
 #include <common/storage/inotify.h>
 #include <common/display/language.h>
 #include <common/config/config.h>
+#include <common/config/kidmode.h>
 #include <common/display/theme.h>
 #include <common/platform/device.h>
 #include <common/platform/battery.h>
@@ -1511,6 +1513,10 @@ static void show_brightness_progress(void) {
 static void show_volume_progress(void) {
     if (!ui_common_check(0) || !progress_onscreen) return;
 
+    // In kid mode the same volume fills the bar differently on the speaker and on headphones, so draw it
+    // for the output in use now.
+    if (kid_child_active()) lv_bar_set_value(ui_bar_progress_volume, volume_to_percent(current_volume), LV_ANIM_OFF);
+
     progress_show(ui_pnl_progress_volume, ui_pnl_progress_brightness);
 }
 
@@ -1601,7 +1607,8 @@ int ui_common_progress_tick(void) {
                 snprintf(bright_value, sizeof(bright_value), "%d", current_brightness);
 
                 const char *bright_args[] = {DEV_SCRIPT "bright.sh", bright_value, NULL};
-                run_exec(bright_args, A_SIZE(bright_args), 0, 0, NULL, NULL);
+                // Kid mode: don't hold up the first button presses until the script is done.
+                run_exec(bright_args, A_SIZE(bright_args), kid_child_active(), 0, NULL, NULL);
             }
         }
 

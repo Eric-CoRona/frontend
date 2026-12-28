@@ -5,12 +5,19 @@
 #   ROOTFS (ext4)  /opt/muos/frontend/  lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muwarn
 #                                       muhotkey (kid idle sleep) muxcharge (kid charging screen)
 #                                       muxmedia (Wasabi video player: kid controls and pause screen for Shows)
-#                  /opt/muos/script/var/audio.sh   (kid boot volume: 20%, or 0 if it was muted)
+#                  /opt/muos/script/var/audio.sh   (kid boot volume: third stop, or 0 if it was muted; limits)
+#                  /opt/muos/script/device/audio.sh, headphone.sh, bright.sh (kid volume stops and limit,
+#                                                   speaker off while headphones are in, kid brightness levels)
+#                  /opt/muos/share/kid/limits.sh   (the limits those scripts use)
+#                  /opt/muos/share/kid/speaker_max, speaker_max_shows (speaker limit in percent, one number
+#                                                   each: games and home screen, shows and movies)
 #                  /opt/muos/script/init/S75bluetooth.sh (Bluetooth stays off in kid mode)
 #                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
 #                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
-#                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot)
+#                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot;
+#                                                   start background maintenance 5 s after the first frame)
 #                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0,
+#                                 audio_ready=0 (menu doesn't wait for sound), chime=0,
 #                                 power/saver_type=1 if it is 0 (screensaver on)
 #                  /opt/muos/share/kid/screensaver.png (kid badge for the DVD-bounce screensaver)
 #                  /opt/muos/script/var/theme.sh   (kid shut-down/restart splash in SHOW_SPLASH;
@@ -132,7 +139,7 @@ BOOTLOGO_STOCK="$USER_HOME/muos-build/bootlogo-stock.sha256"
 MNT=/mnt/muos-root
 BOOTMNT=/mnt/muos-boot
 STOREMNT=/mnt/muos-store
-FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh"
+FILES="lib/libmuxcom.so lib/libmuxmod.so muxfrontend muxretro muxmedia muwarn muhotkey muxcharge os/script/var/theme.sh os/script/var/audio.sh os/script/init/S75bluetooth.sh os/script/system/halt.sh os/script/init/S99muos.sh os/script/device/audio.sh os/script/device/headphone.sh os/script/device/bright.sh"
 # Everything staged under share-kid/ (splash images and sound/*.wav), as paths relative to share/kid
 SHARE_FILES=$(cd "$NEW/share-kid" 2>/dev/null && find . -type f | sed 's|^\./||' | sort)
 BOX_REL="MUOS/info/catalogue/Nintendo Game Boy Advance/box"
@@ -311,7 +318,9 @@ put_plain() { cp "$1" "$2.kidnew" && mv -f "$2.kidnew" "$2"; }
 #   settings/network/boot=0            no Wi-Fi connection at boot (S02network.sh CONNECT_ON_BOOT)
 #   settings/general/startup=launcher  nothing resumes before the kid picker (frontend.sh)
 #   settings/advanced/random_theme=0   no random theme at shutdown (halt.sh), keeps the kid boot logo
-KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0"
+#   settings/advanced/audio_ready=0    the menu loads while the sound is being set up (about 1.5 s faster boot)
+#   settings/general/chime=0           no start-up chime
+KID_SETTINGS="settings/advanced/led=1 settings/network/boot=0 settings/general/startup=launcher settings/advanced/random_theme=0 settings/advanced/audio_ready=0 settings/general/chime=0"
 # Settings only switched on when they are off (0); another choice the parent made is kept.
 #   settings/power/saver_type=1        screensaver on (DVD bounce with the kid badge, share/kid/screensaver.png)
 KID_SETTINGS_IF_OFF="settings/power/saver_type=1"
@@ -620,6 +629,7 @@ for s in $SHARE_FILES; do
 	[ -e "$t" ] || continue
 	if [ "$(sha "$t")" = "$(sha "$NEW/share-kid/$s")" ]; then echo "share/kid/$s: already on the card"
 	elif listed "$t" "$PREVIOUS"; then echo "share/kid/$s: earlier kid-mode version"
+	elif [ "${s#speaker_max}" != "$s" ]; then echo "share/kid/$s: $(head -c 20 "$t") on the card, becomes $(cat "$NEW/share-kid/$s")"
 	else echo "share/kid/$s exists and is not ours. Stopping, nothing changed." >&2; exit 1
 	fi
 done

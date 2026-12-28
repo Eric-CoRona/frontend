@@ -1,0 +1,88 @@
+--- a/opt/muos/script/device/audio.sh
++++ b/opt/muos/script/device/audio.sh
+@@ -40,7 +40,7 @@
+ 	[ "$VALUE" -lt "$MIN" ] && VALUE=$MIN
+ 	[ "$VALUE" -gt "$MAX" ] && VALUE=$MAX
+ 
+-	printf "%s\n" "$VALUE"
++	KID_LIMIT_VOLUME "$VALUE"
+ }
+ 
+ SET_CURRENT() {
+@@ -64,9 +64,67 @@
+ 		MUTED=1
+ 	fi
+ 
++	# Kid mode: even stops up to the limit
++	if KID_CHILD; then
++		KID_WAY=1
++		[ "$1" -lt 0 ] && KID_WAY=-1
++
++		# Faded out for sleep: 0 is not what the child chose, so don't count or save from there
++		if [ "$MUTED" = 1 ] && [ "$CUR" -eq 0 ]; then
++			CUR=$(GET_SAVED_AUDIO_VOLUME)
++			[ "$CUR" -gt 0 ] && [ "$KID_WAY" -lt 0 ] && return
++		fi
++
++		SET_CURRENT "$(KID_NEXT_VOLUME "$CUR" "$KID_WAY")" "$MUTED"
++		return
++	fi
++
+ 	SET_CURRENT $((CUR + $1)) "$MUTED"
+ }
+ 
++# Kid mode: bring the volume down to a stop on the speaker (headphones just came out)
++KID_FIT() {
++	KID_CHILD || return 0
++	STATE=$(GET_STATE)
++	CUR=${STATE% *}
++
++	# Muted: the sound stays off and the saved volume is the one to fit. Asleep, the live volume is
++	# already 0 and the fade in on waking applies the limit. With the screen dimmed it is unchanged
++	# and waking only unmutes, so it has to come down here.
++	if [ -z "$STATE" ] || [ "${STATE#* }" = 1 ]; then
++		FIT=$(KID_SNAP_VOLUME "$(GET_SAVED_AUDIO_VOLUME)")
++		SET_SAVED_AUDIO_VOLUME "$FIT"
++		SAVE_SINK_VOLUME
++		[ "${CUR:-0}" -le "$FIT" ] || wpctl set-volume @DEFAULT_AUDIO_SINK@ "$FIT%" >/dev/null 2>&1
++		return
++	fi
++
++	SET_CURRENT "$(KID_SNAP_VOLUME "$CUR")" 0
++}
++
++# Kid mode: a show starts (process number of the player) or ends (0). Shows can have their own
++# speaker limit; the volume keeps its place on the bar.
++KID_SET_SHOW() {
++	KID_CHILD || return 0
++	OLD_CAP=$(KID_SPEAKER_CAP) || OLD_CAP=0
++	if [ "$1" -gt 0 ] 2>/dev/null; then printf "%s\n" "$1" >"$KID_SHOW"; else rm -f "$KID_SHOW"; fi
++	NEW_CAP=$(KID_SPEAKER_CAP) || NEW_CAP=0
++
++	[ "$NEW_CAP" -gt 0 ] || return 0
++	STATE=$(GET_STATE)
++	[ -n "$STATE" ] || return 0
++	CUR=${STATE% *}
++
++	# Same limit as before, or the player crashed and its limit is already gone: only bring it down
++	if [ "$OLD_CAP" -eq 0 ] || [ "$OLD_CAP" -eq "$NEW_CAP" ]; then
++		[ "$CUR" -le "$NEW_CAP" ] || SET_CURRENT "$NEW_CAP" 0
++		return 0
++	fi
++
++	STOP=$(((CUR * KID_VOLUME_STOPS + OLD_CAP / 2) / OLD_CAP))
++	SET_CURRENT $((NEW_CAP * STOP / KID_VOLUME_STOPS)) 0
++}
++
+ VOL_INFO() {
+ 	STATE=$(GET_STATE)
+ 	V=${STATE% *}
+@@ -78,6 +136,8 @@
+ 	U) STEP_CURRENT "$INC" ;;
+ 	D) STEP_CURRENT "-$INC" ;;
+ 	I) VOL_INFO ;;
++	KID_FIT) KID_FIT ;;
++	KID_SHOW) KID_SET_SHOW "${2:-0}" ;;
+ 	[0-9]*) [ "$1" -eq "$1" ] 2>/dev/null && SET_CURRENT "$1" ;;
+ 	*) ;;
+ esac

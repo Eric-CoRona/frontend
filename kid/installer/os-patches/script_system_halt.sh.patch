@@ -4,7 +4,7 @@
  	done
  }
  
-+# Kid mode (kid-mode install): put the live volume at the kid boot level (20%, or 0 when
++# Kid mode (kid-mode install): put the live volume at the kid boot level (or 0 when
 +# muted) before the audio state is stored, so the next boot starts there before any sound.
 +if [ -e /opt/muos/config/kidmode ] && [ ! -e /tmp/kid_parent ]; then
 +	KID_VOL=$(GET_BOOT_AUDIO_VOLUME 2>/dev/null)

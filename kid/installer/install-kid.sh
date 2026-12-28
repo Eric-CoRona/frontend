@@ -9,7 +9,8 @@
 #                  /opt/muos/script/init/S75bluetooth.sh (Bluetooth stays off in kid mode)
 #                  /opt/muos/share/kid/sound/*.wav (kid UI sounds)
 #                  /opt/muos/script/system/halt.sh (kid mode: save the time to config/kid_clock at shutdown)
-#                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot)
+#                  /opt/muos/script/init/S99muos.sh (kid mode: move a drained clock forward to kid_clock at boot;
+#                                                   start background maintenance 5 s after the first frame)
 #                  muOS settings: led=1, network/boot=0, startup=launcher, random_theme=0,
 #                                 audio_ready=0 (menu doesn't wait for sound), chime=0,
 #                                 power/saver_type=1 if it is 0 (screensaver on)

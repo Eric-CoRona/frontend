@@ -54,4 +54,6 @@ void update_image(lv_obj_t *ui_img_obj, struct image_settings image_settings);
 
 void image_async_tick(void);
 
+int image_async_wait(uint32_t timeout_ms);
+
 void image_async_shutdown(void);

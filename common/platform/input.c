@@ -889,6 +889,14 @@ static void flush_input_events(void) {
     SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERDEVICEREMAPPED);
 }
 
+// Forget presses made while the screen was still coming up. Device added/removed events stay.
+static void drop_queued_presses(void) {
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_KEYDOWN, SDL_KEYUP);
+    SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYBUTTONUP);
+    SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP);
+}
+
 static void load_active_controller_mappings(void) {
     const int modern_layout = config.settings.remap.layout == 1;
     const int use_modern_sdl = modern_layout && !board_layout_map_swap();
@@ -1747,6 +1755,9 @@ void mux_input_task(const mux_input_options *opts) {
     uint32_t resume_check_tick = 0;
 
     fade_in_screen();
+
+    // Kid carousel: a press made before it was ready does nothing, rather than acting late.
+    if (kid_child_active() && strcmp(mux_module, "muxkid") == 0) drop_queued_presses();
 
     SDL_Event ev;
     uint32_t frame_start = 0;

@@ -1,6 +1,17 @@
 --- a/opt/muos/script/init/S99muos.sh
 +++ b/opt/muos/script/init/S99muos.sh
-@@ -100,7 +100,37 @@
+@@ -83,6 +83,10 @@
+ 		WAIT_COUNT=$((WAIT_COUNT + 1))
+ 	done
+ 
++	# Kid mode (kid-mode install): a few seconds more, so this doesn't compete for the card
++	# with the first moves in the carousel.
++	[ ! -e /opt/muos/config/kidmode ] || sleep 5
++
+ 	ionice -c 3 nice -n 10 "$INIT_SELF" maintenance "$ROM_MOUNT" "$FIRST_INIT" "$RA_CACHE" ||
+ 		LOG_WARN "$INIT_SELF" 0 "BOOTING" "Deferred background maintenance reported an error"
+ }
+@@ -100,7 +104,37 @@
  	return 1
  }
  

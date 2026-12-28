@@ -250,6 +250,16 @@ KID_CLOCK_RESTORE() {
 
 """
     s = s.replace(anchor, func + "DO_START() {\n\tKID_CLOCK_RESTORE\n\tCAPTURE_G350_PSTORE\n")
+    # Background maintenance waits for the menu's first frame; give the first moves a head start too.
+    anchor4 = '\tdone\n\n\tionice -c 3 nice -n 10 "$INIT_SELF" maintenance '
+    assert s.count(anchor4) == 1, "s99 anchor4"
+    s = s.replace(anchor4, '''\tdone
+
+\t# Kid mode (kid-mode install): a few seconds more, so this doesn't compete for the card
+\t# with the first moves in the carousel.
+\t[ ! -e /opt/muos/config/kidmode ] || sleep 5
+
+\tionice -c 3 nice -n 10 "$INIT_SELF" maintenance ''')
 else:
     raise SystemExit("unknown patch")
 
